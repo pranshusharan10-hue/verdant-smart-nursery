@@ -33,6 +33,7 @@ Publishes a non-retained QoS 1 MQTT command (`nursery/v1/{device_id}/command`) w
 | `set_rain` | `{"enabled": bool}` | Toggle simulated rain |
 | `set_fault` | `{"fault": "invalid_soil"|"stuck_soil"|"no_flow", "enabled": bool}` or `{"fault": "none"}` | Toggle individual fault or clear all |
 | `blackout` | `{"duration_seconds": 1..60}` | Suppress telemetry and commands for that zone only; sends `recovery_summary` on return |
+| `set_soil` | `{"soil_percent": 0..100}` | Simulation-only deterministic soil level reset (never bypasses lockouts/invalid fault) |
 | `reset` | `{}` or `{"clear_faults": bool}` | Clears timeout latch (default leaves active faults intact) |
 
 Example:
@@ -44,14 +45,18 @@ POST /api/zones/tomato/commands
 ### `GET /api/zones/{zone}/commands` & `GET /api/zones/{zone}/commands/{command_id}`
 Inspect persisted command status (`pending`, `applied`, `rejected`, `expired`, `failed`), `duplicate_count`, and ack payload.
 
+### `GET /api/demo/status`, `POST /api/demo/start`, `POST /api/demo/restore`
+Server-side deterministic failure demo on `tomato` (dry soil `29%`, `no_flow`, pump ON, `20s` blackout `>16s` timeout, stale check, unaffected zones check, recovery + `local_cutoff_at` evidence, lockout check). `POST /api/demo/start` and `/restore` return `202` when started, `409` if already running/restoring, or `503` if MQTT is down. Progress streams via WS `type: "demo"`.
+
 ## WebSocket `WS /ws`
 Optional query params: `zone`, `since_telemetry_id`, `since_alert_id`.
 On connect sends `snapshot` (zones, `latest_telemetry_id`, `latest_alert_id`, status), optionally replays committed rows after `since_*`, then streams:
 - `telemetry` (committed readings only)
 - `alert` (persisted alert transitions/events)
 - `command` (publish, ack, duplicate, expiry updates)
+- `demo` (guided failure demo state/timeline updates)
 - `status` (MQTT connect/disconnect, stale transitions)
 - `heartbeat` (every `10s` when idle)
 
 ## Additive Telemetry v1 Fields (MQTT `nursery/v1/{device_id}/telemetry`)
-Original 15 fields remain unchanged. Optional additive fields: `mode`, `locked`, `rain`, `grow_light_on`, `grow_light_reason`, `faults`, `soil_stuck`, `high_temp_warning`, `mq135_trend_warning`, `mq135_baseline`, `low_threshold`, `high_threshold`, `manual_remaining_seconds`, `recovery_summary`.
+Original 15 fields remain unchanged. Optional additive fields: `mode`, `locked`, `rain`, `grow_light_on`, `grow_light_reason`, `faults`, `soil_stuck`, `high_temp_warning`, `mq135_trend_warning`, `mq135_baseline`, `low_threshold`, `high_threshold`, `manual_remaining_seconds`, `recovery_summary` (includes `local_cutoff_at`, `local_cutoff_reason`, `local_cutoff_elapsed_seconds`).

@@ -99,3 +99,44 @@ Original baseline findings above are preserved intact. All repairs were verified
 - Playwright full isolated suite (`verdant-qa`): **`20/20 PASS`** (`2.3m`)
 - Control inventory coverage: **`39/39` existing UI controls covered** (`backdrop click`, `Dismiss status message`, and `Retry`/`Retry connection` now verified)
 - Raw evidence: `qa/artifacts/results.json`, `qa/artifacts/alert-metrics.json`, `qa/artifacts/run.log` (gitignored via `qa/.gitignore`).
+
+
+---
+
+## Phase 4 / Section B Verification (`2026-12-23`, Isolated `verdant-qa`)
+
+All previous Section A and Repair evidence above is preserved intact. Phase 4 ran strictly against a fresh isolated `verdant-qa` stack (`127.0.0.1:28000` / `127.0.0.1:25173`, `verdant-qa_nursery_data`); the user's `smart-nursery` stack was not modified.
+
+### Executed Counts (`.\qa\run-qa.ps1`)
+- Simulator unit tests (`test_model.py`): **`14/14 PASS`** (`0.630s`, added `test_set_soil_and_combined_faults` + `local_cutoff_at` checks)
+- API unit tests (`test_api.py`): **`13/13 PASS`** (`0.274s`, added `set_soil` validation, demo route checks, `test_demo_runner_prevents_overlap`)
+- Frontend `tsc --noEmit && vite build`: **PASS**
+- QA `tsc --noEmit`: **PASS**
+- Playwright full isolated suite (`verdant-qa`): **`24/24 PASS`** (`4.1m`: 20 existing regression tests + 4 new Phase 4 tests)
+- New UI controls added & covered: `Start Demo`, `Restore` (overlap disabled state + `409`, repeat run, mid-blackout interrupt/restore) — **`41/41`** total existing + Phase 4 controls covered.
+
+### Phase 4 Scenario Matrix
+
+| Scenario | Expected | Actual | Status |
+| --- | --- | --- | --- |
+| One-click `Start Demo` (`tomato` dry `29%`, `no_flow`, pump ON, `20s` blackout) | Overlap blocked (`409`/disabled), stale `>6s`, 3 unaffected zones advance, recovery + `local_cutoff_at` + `timeout_lock`, `manual_water` rejected, `Result: PASS` | Run 1 & Run 2 both **PASS** (`16s` cutoff, `21.68s`/`21.69s` recovery, `10` suppressed ticks, `1.3s` restore) | PASS |
+| Interrupted demo `Restore` mid-blackout | Waits out blackout, restores custom original thresholds (`28`/`58`), unlocks, clears faults | **PASS** (`31.1s`) — verified live telemetry back to `28/58` | PASS |
+| Combined `stuck_soil + invalid_soil`, duplicate HTTP+MQTT commands, expired MQTT command | `invalid_soil` halts pump; duplicate `200`/`duplicate_count>=1`; expired command does not execute | **PASS** (`10.1s`) | PASS |
+| Stop/restart isolated QA `broker` | API detects disconnect (`mqtt_connected=false`), resubscribes, WS recovers, DB history preserved, `0` duplicate keys | **PASS** (`11.9s`; `rows 468 → 472`, `broker_recovery_ms=8428`, `duplicate_keys=0`) | PASS |
+| Existing regression suite (`01`–`06`) + alert churn audit | All 20 pass, `0` MQ-135 flaps | **PASS** (`13` DB alert rows, `0` MQ-135 cycles, `0` dupes) | PASS |
+
+### Measured Timings (`qa/artifacts/phase4-metrics.json`, `broker-recovery.json`)
+
+| Metric | Run 1 | Run 2 |
+| --- | --- | --- |
+| `local_cutoff_at` (UTC) | `2026-12-23T14:44:04.470971+00:00` | `2026-12-23T14:44:30.470969+00:00` |
+| `local_cutoff_elapsed_seconds` | `16` | `16` |
+| `recovery_duration_seconds` | `21.68` | `21.69` |
+| `suppressed_ticks` | `10` | `10` |
+| `restore_duration_seconds` | `1.3` | `1.3` |
+| Broker stop→recover (`verdant-qa`) | `8,428 ms` recovery / `10,281 ms` outage | `rows 468 → 472`, `0` dupes |
+
+### Remaining Defects & Limitations
+- **`QA-A-005` (Low, deferred to Phase 5)**: Transient `ws_clients: 2` briefly after rapid reload; settles to `1` within `5s` poll (no leak reproduced).
+- **Phase 4 limitations**: Guided demo targets `tomato` only (per `steps/4.md`). `Restore` during blackout waits for the blackout window to expire before reset applies because suppressed commands are intentionally not buffered/bypassed. `QA-A-003` displays `16` vs `13` DB alerts during test snapshot due to live WS events arriving slightly after the SQL count query (still `<=200` loaded buffer).
+- **Untested / deferred**: Multi-tier load/soak (`steps/5.md`), Firefox/WebKit (`Section D`), and deploying Phase 4 changes to the live `smart-nursery` stack (owner-controlled).

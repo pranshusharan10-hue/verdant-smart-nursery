@@ -1,8 +1,9 @@
 import { FlaskConical } from "lucide-react";
 import { zoneLabel } from "../format";
-import type { AlertEvent, CommandRecord, CommandRequestBody, ZoneSnapshot } from "../types";
+import type { AlertEvent, CommandRecord, CommandRequestBody, DemoStatus, ZoneSnapshot } from "../types";
 import { AlertList } from "../components/AlertList";
 import { CommandLog } from "../components/CommandLog";
+import { DemoPanel } from "../components/DemoPanel";
 import { FaultPanel } from "../components/FaultPanel";
 import { LockBadge, PumpBadge, StaleBadge } from "../components/StatusBadges";
 import { ZoneControls } from "../components/ZoneControls";
@@ -14,20 +15,28 @@ export function SimulationLabPage({
   onSelectZone,
   alerts,
   commands,
+  demoStatus,
+  mqttConnected,
   inFlightActions,
   onSendCommand,
+  onStartDemo,
+  onRestoreDemo,
 }: {
   zones: ZoneSnapshot[];
   selectedZone: ZoneSnapshot;
   onSelectZone: (zone: string) => void;
   alerts: AlertEvent[];
   commands: CommandRecord[];
+  demoStatus: DemoStatus | null;
+  mqttConnected: boolean | null;
   inFlightActions: Record<string, boolean>;
   onSendCommand: (
     zone: string,
     body: CommandRequestBody,
     keySuffix?: string,
   ) => Promise<CommandRecord | null>;
+  onStartDemo: () => Promise<DemoStatus | null>;
+  onRestoreDemo: () => Promise<DemoStatus | null>;
 }) {
   const zoneAlerts = alerts.filter((a) => a.zone === selectedZone.zone).slice(0, 8);
   const zoneCommands = commands.filter((c) => c.zone === selectedZone.zone).slice(0, 12);
@@ -42,6 +51,13 @@ export function SimulationLabPage({
           timeout lockouts, stale detection (&gt;6s), and recovery summaries. Other zones remain live.
         </div>
       </div>
+
+      <DemoPanel
+        demo={demoStatus}
+        mqttConnected={mqttConnected}
+        onStart={onStartDemo}
+        onRestore={onRestoreDemo}
+      />
 
       <ZoneSelector
         zones={zones}

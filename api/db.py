@@ -81,6 +81,17 @@ CREATE TABLE IF NOT EXISTS commands (
 
 CREATE INDEX IF NOT EXISTS idx_commands_zone_issued
     ON commands (zone, issued_at DESC);
+
+CREATE TABLE IF NOT EXISTS demo_runs (
+    run_id UUID PRIMARY KEY,
+    zone TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('running', 'passed', 'failed', 'restoring', 'restored')),
+    saved_snapshot JSONB NOT NULL,
+    payload JSONB NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at TIMESTAMPTZ NULL
+);
 """
 
 INSERT_SQL = """

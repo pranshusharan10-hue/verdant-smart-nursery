@@ -116,6 +116,60 @@ export function qaPsql(sql: string): string {
   ).trim();
 }
 
+export function qaBrokerCmd(action: "stop" | "start" | "restart"): string {
+  if (QA_PROJECT === "smart-nursery") {
+    throw new Error("Refusing to stop/restart user's smart-nursery broker from QA helper");
+  }
+  return execFileSync(
+    "docker",
+    [
+      "compose",
+      "-p",
+      QA_PROJECT,
+      "--env-file",
+      QA_ENV_FILE,
+      "-f",
+      QA_COMPOSE_FILE,
+      action,
+      "broker",
+    ],
+    { encoding: "utf-8" },
+  ).trim();
+}
+
+export function qaBrokerPub(topic: string, message: string): void {
+  if (QA_PROJECT === "smart-nursery") {
+    throw new Error("Refusing to publish to user's smart-nursery broker from QA helper");
+  }
+  execFileSync(
+    "docker",
+    [
+      "compose",
+      "-p",
+      QA_PROJECT,
+      "--env-file",
+      QA_ENV_FILE,
+      "-f",
+      QA_COMPOSE_FILE,
+      "exec",
+      "-T",
+      "broker",
+      "mosquitto_pub",
+      "-h",
+      "127.0.0.1",
+      "-p",
+      "1883",
+      "-t",
+      topic,
+      "-q",
+      "1",
+      "-m",
+      message,
+    ],
+    { encoding: "utf-8" },
+  );
+}
+
 export async function sendCommandAndWait(
   zone: string,
   payload: Record<string, unknown>,

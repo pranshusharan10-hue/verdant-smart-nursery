@@ -13,6 +13,7 @@ from psycopg_pool import PoolTimeout
 
 from config import Settings
 from db import Database
+from demo import DemoRunner
 from ingest import TelemetryIngestor
 from validation import (
     ValidationError,
@@ -35,6 +36,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     db = Database(cfg)
     ws_hub = WsHub()
     ingestor = TelemetryIngestor(cfg, db, ws_hub=ws_hub)
+    demo_runner = DemoRunner(db, ingestor, ws_hub=ws_hub)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -50,6 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     break
                 time.sleep(1.0)
         db.open()
+        demo_runner.load_latest()
         ingestor.start()
         try:
             yield
@@ -61,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.db = db
     app.state.ingestor = ingestor
     app.state.ws_hub = ws_hub
+    app.state.demo_runner = demo_runner
 
     @app.get("/health")
     def health() -> JSONResponse:
@@ -247,6 +251,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if record is None:
             return JSONResponse(status_code=404, content={"detail": "command not found"})
         return JSONResponse(status_code=200, content=record)
+
+    @app.get("/api/demo/status")
+    def demo_status() -> JSONResponse:
+        return JSONResponse(status_code=200, content=demo_runner.get_status())
+
+    @app.post("/api/demo/start")
+    def demo_start() -> JSONResponse:
+        try:
+            status, started = demo_runner.start()
+        except ConnectionError as exc:
+            return JSONResponse(status_code=503, content={"detail": str(exc)})
+        except LookupError as exc:
+            return JSONResponse(status_code=404, content={"detail": str(exc)})
+        return JSONResponse(status_code=202 if started else 409, content=status)
+
+    @app.post("/api/demo/restore")
+    def demo_restore() -> JSONResponse:
+        try:
+            status, started = demo_runner.restore()
+        except ConnectionError as exc:
+            return JSONResponse(status_code=503, content={"detail": str(exc)})
+        return JSONResponse(status_code=202 if started else 409, content=status)
 
     @app.websocket("/ws")
     async def ws_stream(
