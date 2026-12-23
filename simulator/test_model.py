@@ -50,6 +50,113 @@ class TestModel(unittest.TestCase):
         self.assertGreater(a.tick(1, "id", rain=True)["soil_percent"],
                            b.tick(1, "id")["soil_percent"])
 
+    def test_commands_and_dedupe(self):
+        z = zones()[0]
+        cmd_id = "11111111-1111-4111-8111-111111111111"
+        base = dict(
+            schema_version=1,
+            command_id=cmd_id,
+            device_id="sim-tomato",
+            zone="tomato",
+            issued_at="2026-12-23T10:00:00+00:00",
+            expires_at="2026-12-23T10:00:30+00:00",
+        )
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 23, 10, 0, 5, tzinfo=timezone.utc)
+        ack1 = z.handle_command({**base, "action": "set_thresholds", "params": {"low": 20, "high": 60}}, now_utc=now, now_mono=1.0)
+        self.assertEqual(ack1["status"], "applied")
+        self.assertFalse(ack1["duplicate"])
+        self.assertEqual((z.low, z.high), (20.0, 60.0))
+
+        ack2 = z.handle_command({**base, "action": "set_thresholds", "params": {"low": 10, "high": 90}}, now_utc=now, now_mono=2.0)
+        self.assertTrue(ack2["duplicate"])
+        self.assertEqual((z.low, z.high), (20.0, 60.0))
+
+        bad = z.handle_command(
+            {**base, "command_id": "22222222-2222-4222-8222-222222222222", "action": "set_thresholds", "params": {"low": 70, "high": 50}},
+            now_utc=now,
+            now_mono=2.0,
+        )
+        self.assertEqual(bad["status"], "rejected")
+
+        expired = z.handle_command(
+            {**base, "command_id": "33333333-3333-4333-8333-333333333333", "expires_at": "2026-12-23T10:00:01+00:00", "action": "off", "params": {}},
+            now_utc=now,
+            now_mono=2.0,
+        )
+        self.assertEqual(expired["status"], "expired")
+
+    def test_manual_water_deadline_and_interlocks(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 23, 10, 0, 5, tzinfo=timezone.utc)
+        z = zones()[2]  # mint (moist, won't auto-water)
+        cmd = dict(
+            schema_version=1,
+            command_id="44444444-4444-4444-8444-444444444444",
+            device_id="sim-mint",
+            zone="mint",
+            action="manual_water",
+            params={"duration_seconds": 16},
+            expires_at="2026-12-23T10:00:30+00:00",
+        )
+        ack = z.handle_command(cmd, now_utc=now, now_mono=10.0)
+        self.assertEqual(ack["status"], "applied")
+        self.assertTrue(z.pump)
+        # Repeated manual_water must not extend monotonic hard deadline.
+        z.handle_command({**cmd, "command_id": "55555555-5555-4555-8555-555555555555"}, now_utc=now, now_mono=20.0)
+        row = z.tick(1, "boot", now_mono=26.5)
+        self.assertTrue(row["locked"])
+        self.assertFalse(row["pump_on"])
+        self.assertEqual(row["reason"], "timeout_lock")
+
+        # Cannot bypass lockout with manual_water.
+        blocked = z.handle_command({**cmd, "command_id": "66666666-6666-4666-8666-666666666666"}, now_utc=now, now_mono=27.0)
+        self.assertEqual(blocked["status"], "rejected")
+        self.assertEqual(blocked["reason"], "timeout_lock")
+
+        # Explicit reset clears lockout; invalid_soil still prevents watering.
+        z.handle_command({**cmd, "command_id": "77777777-7777-4777-8777-777777777777", "action": "reset", "params": {}}, now_utc=now, now_mono=28.0)
+        self.assertFalse(z.locked)
+        z.handle_command({**cmd, "command_id": "88888888-8888-4888-8888-888888888888", "action": "set_fault", "params": {"fault": "invalid_soil", "enabled": True}}, now_utc=now, now_mono=29.0)
+        blocked_soil = z.handle_command({**cmd, "command_id": "99999999-9999-4999-8999-999999999999"}, now_utc=now, now_mono=30.0)
+        self.assertEqual(blocked_soil["status"], "rejected")
+        self.assertEqual(blocked_soil["reason"], "invalid_soil")
+
+    def test_stuck_soil_and_blackout_lockout_recovery(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 23, 10, 0, 0, tzinfo=timezone.utc)
+        z = zones()[0]
+        base = dict(schema_version=1, device_id="sim-tomato", zone="tomato", expires_at="2026-12-23T10:01:00+00:00")
+        z.handle_command({**base, "command_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "action": "set_fault", "params": {"fault": "stuck_soil", "enabled": True}}, now_utc=now, now_mono=0.0)
+        rows = [z.tick(i, "b", now_mono=float(i * 2)) for i in range(1, 6)]
+        self.assertTrue(rows[-1]["soil_stuck"])
+        self.assertEqual(len({r["soil_percent"] for r in rows}), 1)
+
+        # No-flow lockout during blackout survives recovery and emits summary.
+        z2 = zones()[0]
+        z2.handle_command({**base, "command_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "action": "set_fault", "params": {"fault": "no_flow", "enabled": True}}, now_utc=now, now_mono=0.0)
+        z2.handle_command({**base, "command_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "action": "blackout", "params": {"duration_seconds": 18}}, now_utc=now, now_mono=0.0)
+        suppressed = z2.handle_command({**base, "command_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "action": "off", "params": {}}, now_utc=now, now_mono=2.0)
+        self.assertIsNone(suppressed)
+        for i in range(1, 9):
+            z2.tick(i, "b", now_mono=float(i * 2))
+        recovered = z2.tick(9, "b", now_mono=18.0)
+        self.assertTrue(recovered["locked"])
+        self.assertEqual(recovered["reason"], "timeout_lock")
+        self.assertIsNotNone(recovered["recovery_summary"])
+        self.assertEqual(recovered["recovery_summary"]["suppressed_commands"], 1)
+        self.assertGreater(recovered["recovery_summary"]["suppressed_ticks"], 0)
+        self.assertTrue(recovered["recovery_summary"]["locked"])
+        after = z2.tick(10, "b", now_mono=20.0)
+        self.assertIsNone(after["recovery_summary"])
+
+    def test_grow_light_and_warnings(self):
+        z = zones()[0]
+        rows = [z.tick(i, "b") for i in range(1, 145)]
+        self.assertTrue(any(r["grow_light_on"] for r in rows))
+        self.assertTrue(any(r["grow_light_reason"] == "night_off" for r in rows))
+        self.assertTrue(any(r["high_temp_warning"] for r in rows))
+
 
 if __name__ == "__main__":
     unittest.main()
