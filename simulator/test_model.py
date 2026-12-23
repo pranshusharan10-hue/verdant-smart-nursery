@@ -157,6 +157,75 @@ class TestModel(unittest.TestCase):
         self.assertTrue(any(r["grow_light_reason"] == "night_off" for r in rows))
         self.assertTrue(any(r["high_temp_warning"] for r in rows))
 
+    def test_mq135_noise_does_not_flap(self):
+        z = zones()[0]
+        for raw in (500, 502, 498, 500):
+            z._update_warnings(22.0, raw)
+        # Isolated 1-tick and 2-tick spikes must not activate
+        z._update_warnings(22.0, 530)
+        self.assertFalse(z.mq135_trend_warning)
+        z._update_warnings(22.0, 500)
+        z._update_warnings(22.0, 530)
+        z._update_warnings(22.0, 530)
+        self.assertFalse(z.mq135_trend_warning)
+        z._update_warnings(22.0, 500)
+        self.assertFalse(z.mq135_trend_warning)
+
+        # Deterministic normal simulation noise across 4 zones x 3600 ticks:
+        # no short (<=4.5s) warning/clear cycles and greatly reduced opens vs prior 700.
+        opens = 0
+        short_cycles = 0
+        for sim in zones():
+            prev = False
+            open_t = None
+            for i in range(1, 3601):
+                cur = sim.tick(i, "noise")["mq135_trend_warning"]
+                if cur and not prev:
+                    opens += 1
+                    open_t = i
+                elif not cur and prev and open_t is not None:
+                    if (i - open_t) * 2 <= 4.5:
+                        short_cycles += 1
+                prev = cur
+        self.assertEqual(short_cycles, 0)
+        self.assertLessEqual(opens, 25)
+
+    def test_mq135_sustained_anomaly_and_recovery(self):
+        z = zones()[0]
+        for raw in (500, 500, 500, 500):
+            z._update_warnings(22.0, raw)
+        # Exactly 3 consecutive readings >= baseline+25 (525) activate
+        z._update_warnings(22.0, 525)
+        self.assertFalse(z.mq135_trend_warning)
+        z._update_warnings(22.0, 525)
+        self.assertFalse(z.mq135_trend_warning)
+        baseline = z._update_warnings(22.0, 525)
+        self.assertTrue(z.mq135_trend_warning)
+        self.assertEqual(baseline, 500.0)
+
+        # Baseline must not adapt upward to mask sustained +35 anomaly
+        for _ in range(20):
+            baseline = z._update_warnings(22.0, 535)
+            self.assertTrue(z.mq135_trend_warning)
+            self.assertEqual(baseline, 500.0)
+
+        # Hysteresis band (516..524) and brief dips must not clear warning
+        z._update_warnings(22.0, 518)
+        self.assertTrue(z.mq135_trend_warning)
+        z._update_warnings(22.0, 515)
+        z._update_warnings(22.0, 515)
+        self.assertTrue(z.mq135_trend_warning)
+        z._update_warnings(22.0, 520)  # breaks consecutive clear streak
+        self.assertTrue(z.mq135_trend_warning)
+
+        # 3 consecutive readings <= baseline+15 (515) clear warning
+        z._update_warnings(22.0, 515)
+        self.assertTrue(z.mq135_trend_warning)
+        z._update_warnings(22.0, 514)
+        self.assertTrue(z.mq135_trend_warning)
+        z._update_warnings(22.0, 510)
+        self.assertFalse(z.mq135_trend_warning)
+
 
 if __name__ == "__main__":
     unittest.main()

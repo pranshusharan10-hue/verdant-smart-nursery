@@ -188,7 +188,7 @@ export async function openApp(page: Page, hash = "overview"): Promise<void> {
   await page.goto(`/#${hash}`);
   await expect(page.getByText("SIMULATED", { exact: true })).toBeVisible();
   if (hash === "alerts") {
-    await expect(page.getByText("Persisted transition timeline")).toBeVisible();
+    await expect(page.getByText("Alert history")).toBeVisible();
   } else {
     await expect(page.getByRole("tab", { name: /Tomato/i }).first()).toBeVisible();
   }

@@ -3,6 +3,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from math import isfinite, pi, sin
+import os
 from random import Random
 from uuid import UUID
 
@@ -23,8 +24,11 @@ DAY_END_HOUR = 20.0
 GROW_LIGHT_LDR_ON = 1800
 HIGH_TEMP_ON_C = 30.0
 HIGH_TEMP_OFF_C = 29.0
-MQ135_TREND_ON = 25.0
-MQ135_TREND_OFF = 15.0
+MQ135_TREND_ON = float(os.getenv("MQ135_TREND_ON", "25.0"))
+MQ135_TREND_OFF = float(os.getenv("MQ135_TREND_OFF", "15.0"))
+MQ135_ACTIVATE_TICKS = max(1, int(os.getenv("MQ135_ACTIVATE_TICKS", "3")))
+MQ135_CLEAR_TICKS = max(1, int(os.getenv("MQ135_CLEAR_TICKS", "3")))
+MQ135_WINDOW_SIZE = max(3, int(os.getenv("MQ135_WINDOW_SIZE", "12")))
 STUCK_TICKS_THRESHOLD = 4
 MAX_CMD_CACHE = 512
 
@@ -72,12 +76,18 @@ class Zone:
     grow_light_reason: str = "night_off"
     high_temp_warning: bool = False
     mq135_trend_warning: bool = False
+    mq135_on_delta: float = MQ135_TREND_ON
+    mq135_off_delta: float = MQ135_TREND_OFF
+    mq135_activate_ticks: int = MQ135_ACTIVATE_TICKS
+    mq135_clear_ticks: int = MQ135_CLEAR_TICKS
     _pump_started_mono: float | None = None
     _manual_deadline_mono: float | None = None
     _stuck_value: float | None = None
     _last_reading: float | None = None
     _stuck_ticks: int = 0
-    _mq135_window: deque[int] = field(default_factory=lambda: deque(maxlen=6))
+    _mq135_window: deque[int] = field(default_factory=lambda: deque(maxlen=MQ135_WINDOW_SIZE))
+    _mq135_above_ticks: int = 0
+    _mq135_below_ticks: int = 0
     _blackout_until_mono: float | None = None
     _blackout_started_at: str | None = None
     _blackout_suppressed_ticks: int = 0
@@ -215,12 +225,28 @@ class Zone:
         else:
             baseline = float(mq135_raw)
         delta = mq135_raw - baseline
-        if len(self._mq135_window) >= 3:
-            if delta >= MQ135_TREND_ON:
-                self.mq135_trend_warning = True
-            elif delta < MQ135_TREND_OFF:
-                self.mq135_trend_warning = False
-        self._mq135_window.append(mq135_raw)
+        if len(self._mq135_window) < 3:
+            self._mq135_window.append(mq135_raw)
+        elif not self.mq135_trend_warning:
+            if delta >= self.mq135_on_delta:
+                self._mq135_above_ticks += 1
+                self._mq135_below_ticks = 0
+                # Freeze baseline on candidate abnormal readings so sustained spikes cannot mask themselves.
+                if self._mq135_above_ticks >= self.mq135_activate_ticks:
+                    self.mq135_trend_warning = True
+                    self._mq135_above_ticks = 0
+            else:
+                self._mq135_above_ticks = 0
+                self._mq135_window.append(mq135_raw)
+        else:
+            # Keep baseline frozen while warning is active until recovery persists.
+            if delta <= self.mq135_off_delta:
+                self._mq135_below_ticks += 1
+                if self._mq135_below_ticks >= self.mq135_clear_ticks:
+                    self.mq135_trend_warning = False
+                    self._mq135_below_ticks = 0
+            else:
+                self._mq135_below_ticks = 0
         return round(baseline, 2)
 
     def _update_blackout(self, now_mono: float | None, now_iso: str, reason: str) -> dict[str, object] | None:

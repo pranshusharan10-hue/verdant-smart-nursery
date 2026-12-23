@@ -56,7 +56,7 @@ test.describe("A.2 Zones and Analytics", () => {
 
     for (const opt of [60, 120, 240, 480]) {
       await page.getByRole("button", { name: `${opt} pts` }).click();
-      await expect(page.getByText(new RegExp(`Showing \\d+ committed points`))).toBeVisible();
+      await expect(page.getByText(new RegExp(`Showing \\d+ readings`))).toBeVisible();
     }
 
     await page.getByRole("button", { name: "Reload" }).click();
@@ -95,7 +95,7 @@ test.describe("A.2 Zones and Analytics", () => {
 
     // Verify bounded live window <= 120 pts
     await page.getByRole("button", { name: "120 pts" }).click();
-    const banner = await page.getByText(/Showing \d+ committed points/).innerText();
+    const banner = await page.getByText(/Showing \d+ readings/).innerText();
     const shown = Number(banner.match(/Showing (\d+)/)?.[1] ?? "999");
     expect(shown).toBeLessThanOrEqual(120);
   });
@@ -132,7 +132,7 @@ test.describe("A.2 Zones and Analytics", () => {
     await page.waitForTimeout(2200);
 
     // Selected banner & chart must stay Aloe (not overwritten by Tomato!)
-    const summaryText = await page.getByText(/Showing \d+ committed points/).innerText();
+    const summaryText = await page.getByText(/Showing \d+ readings/).innerText();
     expect(summaryText).toContain("Aloe");
     const aloeApi = await apiGet<{ items: HistoryItem[] }>("/api/zones/aloe/history?limit=480");
     const tomatoApi = await apiGet<{ items: HistoryItem[] }>("/api/zones/tomato/history?limit=480");
@@ -149,6 +149,22 @@ test.describe("A.2 Zones and Analytics", () => {
         expect(Math.abs(uiAvg - aAvg)).toBeLessThan(Math.abs(uiAvg - tAvg));
       }
     }
+    await page.unroute("**/api/zones/tomato/history?limit=480");
+
+    // Delayed error response from old zone must not show error banner or spinner on newly selected zone
+    await page.route("**/api/zones/tomato/history?limit=480", async (route) => {
+      await new Promise((r) => setTimeout(r, 1200));
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "stale error should be ignored" }),
+      });
+    });
+    await page.getByRole("tab", { name: /Tomato/i }).click();
+    await page.getByRole("tab", { name: /Aloe/i }).click();
+    await page.waitForTimeout(1600);
+    await expect(page.getByRole("alert").filter({ hasText: /stale error/i })).toBeHidden();
+    await expect(page.getByText(/Showing \d+ readings/)).toContainText("Aloe");
     await page.unroute("**/api/zones/tomato/history?limit=480");
   });
 });
