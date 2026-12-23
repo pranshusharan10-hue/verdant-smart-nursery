@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
+from analytics import compare_irrigation
 from config import Settings
 from demo import DemoRunner
 from ingest import TelemetryIngestor
@@ -200,6 +201,7 @@ class TestIngestor(unittest.TestCase):
         self.assertIn("/api/demo/status", paths)
         self.assertIn("/api/demo/start", paths)
         self.assertIn("/api/demo/restore", paths)
+        self.assertIn("/api/analytics/irrigation", paths)
         self.assertIn("/ws", paths)
 
     def test_command_and_ack_validation(self):
@@ -303,6 +305,15 @@ class TestIngestor(unittest.TestCase):
         status, started = runner.start()
         self.assertFalse(started)
         self.assertEqual(status["status"], "running")
+
+    def test_irrigation_comparison_deterministic(self):
+        a = compare_irrigation(ticks=288, flow_l_per_tick=0.25, schedule_period_ticks=12, schedule_run_ticks=2)
+        b = compare_irrigation(ticks=288, flow_l_per_tick=0.25, schedule_period_ticks=12, schedule_run_ticks=2)
+        self.assertEqual(a, b)
+        self.assertEqual([x["zone"] for x in a], ["tomato", "aloe", "mint", "orchid"])
+        for row in a:
+            self.assertEqual(row["threshold"]["simulated_volume_l"], round(row["threshold"]["pump_runtime_ticks"] * 0.25, 2))
+            self.assertEqual(row["fixed"]["simulated_volume_l"], round(row["fixed"]["pump_runtime_ticks"] * 0.25, 2))
 
 
 if __name__ == "__main__":

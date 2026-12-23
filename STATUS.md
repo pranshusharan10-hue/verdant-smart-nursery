@@ -1,15 +1,17 @@
 # Status
-Phase: steps/4.md (Phase 4 guided failure recovery + Section B QA) complete and verified on isolated `verdant-qa` (`:28000`/`:25173`).
+Phase: steps/5.md (Phase 5 benchmarks + irrigation analytics + Section C QA) complete; Phase 6 not started.
 Live stack (untouched): `smart-nursery` (`web` `:15173`, `api` `:18000`, internal `broker`/`db`, volume `smart-nursery_nursery_data`).
 Local `.env` (gitignored): `API_PORT=18000`, `WEB_PORT=15173`.
-Phase 4 additions (`API.md` updated):
-- `simulator/model.py`: `local_cutoff_at`/`local_cutoff_reason`/`local_cutoff_elapsed_seconds` in `recovery_summary`, plus `set_soil` command (`0..100`, preserves lockouts).
-- `api/demo.py` + `demo_runs` table: server-side `GET /api/demo/status`, `POST /api/demo/start` (`409` overlap guard), `POST /api/demo/restore` (safe mid-blackout wait + snapshot restore), WS `type: "demo"`.
-- `web/src/components/DemoPanel.tsx` in Simulation Lab: one-click `Start Demo` / `Restore`, 7-step timeline, expected vs observed, evidence, PASS/FAIL summary, failure explanation.
+Additions:
+- `api/analytics.py` + `GET /api/analytics/irrigation` + `persisted_at` column on `telemetry` (additive, `clock_timestamp()`).
+- `web/src/components/IrrigationComparison.tsx` on Analytics page (controls, bar chart, 4-zone table, simulated disclaimer).
+- `bench/` (`run-bench.ps1`, `load_gen.py`, `orchestrate.py`, `bench.env`, `README.md`) + `BENCHMARK.md`.
 Commands:
-- `.\qa\run-qa.ps1` (`14/14` sim, `13/13` API, web build, QA tsc, `24/24` Playwright PASS, `41/41` controls)
-- `.\qa\run-qa.ps1 -Suite quick` (11-test smoke subset)
-Measured: Cutoff `16s` (runs 1 & 2), recovery `21.68s`/`21.69s`, `10` suppressed ticks, restore `1.3s`; broker restart recovery `8.4s` (`468 -> 472` rows, `0` dupes); `0` MQ-135 cycles.
-Evidence: `QA-REPORT.md`, `qa/artifacts/phase4-metrics.json`, `qa/artifacts/broker-recovery.json`, `qa/artifacts/alert-metrics.json`.
-Pending: Live `smart-nursery` rebuild (`docker compose up -d --build simulator api web`) when owner chooses; `QA-A-005` deferred to Phase 5.
-Next action: Start `steps/5.md` when requested.
+- `.\bench\run-bench.ps1` (isolated `verdant-bench` `:38000`/`:35173`; `-Mode tiers|dashboard|irrigation|soak`)
+- `.\qa\run-qa.ps1` (`14/14` sim, `14/14` API, web build, QA tsc, `25/25` Playwright PASS, `46/46` controls)
+Key results (`BENCHMARK.md`):
+- Tiers (`10` MQTT conns): last sustainable `500` dev (`250 msg/s`, `0` loss, `e2e p95=98.1ms`); first degraded `1,000` (`500 msg/s`, `44.6%` loss, `13,471` queue drops).
+- 10m soak (`100` dev): `30,000/30,000` committed, `0` drops, `e2e p95=3.04ms`, DB conns `7.12 -> 7.00`, RAM `+17.2 MiB`.
+- `QA-A-005`: 50 rapid WS reconnects cleared `+1s: 0` (no persistent leak; transient close-read delay).
+Pending: Live `smart-nursery` rebuild when owner chooses; optional batch DB commit optimization documented in `BENCHMARK.md`.
+Next action: Start `steps/6.md` when requested.

@@ -203,3 +203,57 @@ export interface WsEnvelope {
   replayed?: boolean;
   data: Record<string, unknown>;
 }
+
+export interface IrrigationControllerMetrics {
+  controller: "threshold" | "fixed";
+  simulated_volume_l: number;
+  pump_runtime_ticks: number;
+  pump_cycles: number;
+  ticks_below_target: number;
+  pct_time_below_target: number;
+  mean_soil_percent: number;
+  min_soil_percent: number;
+  max_soil_percent: number;
+}
+
+export interface IrrigationZoneComparison {
+  zone: string;
+  low_threshold: number;
+  high_threshold: number;
+  initial_soil_percent: number;
+  threshold: IrrigationControllerMetrics;
+  fixed: IrrigationControllerMetrics;
+  delta: {
+    volume_l: number;
+    volume_percent_diff: number | null;
+    runtime_ticks: number;
+    runtime_percent_diff: number | null;
+    ticks_below_target: number;
+    below_target_percent_diff: number | null;
+  };
+  persisted_simulated_usage: {
+    total_readings: number;
+    pump_on_ticks: number;
+    pump_cycles: number;
+    invalid_soil_readings: number;
+    simulated_volume_l: number;
+  };
+}
+
+export interface IrrigationAnalyticsResponse {
+  source: string;
+  disclaimer: string;
+  assumptions: {
+    seed_scheme: string;
+    ticks: number;
+    simulated_days: number;
+    flow_l_per_tick: number;
+    rain_probability: number;
+    schedule_period_ticks: number;
+    schedule_run_ticks: number;
+    water_step_percent_per_tick: number;
+    rain_step_percent_per_tick: number;
+    max_ticks_interlock: number;
+  };
+  zones: IrrigationZoneComparison[];
+}

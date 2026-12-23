@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS telemetry (
     source TEXT NOT NULL CHECK (source = 'simulated'),
     recorded_at TIMESTAMPTZ NOT NULL,
     received_at TIMESTAMPTZ NOT NULL,
+    persisted_at TIMESTAMPTZ NULL DEFAULT clock_timestamp(),
     temperature_c DOUBLE PRECISION NOT NULL,
     humidity_percent DOUBLE PRECISION NOT NULL CHECK (humidity_percent >= 0 AND humidity_percent <= 100),
     ldr_raw INTEGER NOT NULL CHECK (ldr_raw >= 0 AND ldr_raw <= 4095),
@@ -32,6 +33,9 @@ CREATE TABLE IF NOT EXISTS telemetry (
 
 ALTER TABLE telemetry
     ADD COLUMN IF NOT EXISTS meta JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+ALTER TABLE telemetry
+    ADD COLUMN IF NOT EXISTS persisted_at TIMESTAMPTZ NULL DEFAULT clock_timestamp();
 
 CREATE INDEX IF NOT EXISTS idx_telemetry_device_recorded
     ON telemetry (device_id, recorded_at DESC, id DESC);
@@ -135,8 +139,10 @@ FROM telemetry t
 JOIN (
     SELECT device_id, MAX(received_at) AS last_seen_at
     FROM telemetry
+    WHERE device_id NOT LIKE 'bench-%%'
     GROUP BY device_id
 ) ls ON ls.device_id = t.device_id
+WHERE t.device_id NOT LIKE 'bench-%%'
 ORDER BY t.device_id, t.recorded_at DESC, t.id DESC
 """
 
