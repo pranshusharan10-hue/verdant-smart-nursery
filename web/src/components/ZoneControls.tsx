@@ -118,7 +118,7 @@ export function ZoneControls({
 
       <div className="border-t border-[#F0EDE5] pt-3.5">
         <label htmlFor={`water-dur-${zone.zone}`} className="block text-xs font-medium text-[#143322]">
-          Bounded manual watering (1–16s)
+          Manual watering (1–16s)
         </label>
         <div className="mt-1.5 flex gap-2">
           <input
@@ -230,7 +230,7 @@ export function ZoneControls({
           ].join(" ")}
         >
           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-          {busy("reset") ? "Pending…" : locked ? "Reset timeout lockout" : "Explicit reset"}
+          {busy("reset") ? "Pending…" : locked ? "Reset timeout lockout" : "Reset controller"}
         </button>
       </div>
     </div>

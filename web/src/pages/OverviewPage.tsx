@@ -95,7 +95,7 @@ export function OverviewPage({
           </div>
         </div>
         <div className="rounded-xl border border-[#E4DFD4] bg-white px-4 py-3.5 shadow-[0_1px_2px_rgba(20,51,34,0.04)]">
-          <div className="text-xs font-medium text-[#6C7066]">Selected seq</div>
+          <div className="text-xs font-medium text-[#6C7066]">Latest reading</div>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="text-2xl font-semibold text-[#143322] tabular-nums">
               #{latest.seq}
@@ -130,7 +130,7 @@ export function OverviewPage({
                 <p className="mt-0.5 text-xs text-[#6C7066] tabular-nums">
                   {selectedZone.stale
                     ? `Preserving last-known reading from ${formatUtcTime(selectedZone.last_seen_at)}.`
-                    : `Last seen ${formatUtcTime(selectedZone.last_seen_at)} · Showing ${readings.length} committed points (bounded)`}
+                    : `Last seen ${formatUtcTime(selectedZone.last_seen_at)} · Showing ${readings.length} readings (bounded)`}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">

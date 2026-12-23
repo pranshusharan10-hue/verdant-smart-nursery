@@ -1,17 +1,16 @@
 # Status
-Phase: steps/3.md complete — Verdant dashboard running at `http://127.0.0.1:15173` (API at `http://127.0.0.1:18000`).
-Services: `broker` (1883 internal), `db` (5432 internal, `nursery_data`), `simulator`, `api` (`127.0.0.1:${API_PORT:-8000}:8000`), `web` (`127.0.0.1:${WEB_PORT:-5173}:5173`, Vite proxy to `http://api:8000` for `/api`, `/health`, `/ws`).
-Local `.env` (gitignored): `API_PORT=18000`, `WEB_PORT=15173` (host ports `8000` and `5173` occupied by unrelated local apps: PIDs `30004` and `11008`/`30084`).
-UI (`web/`, React + TypeScript + Vite + Tailwind v4 + Recharts + Lucide):
-- Pages: Overview, Zones, Analytics, Automation, Alerts, Simulation Lab (responsive sidebar + mobile drawer, keyboard nav, `SIMULATED` badge, stale >6s + offline/pending/error states).
-- Data layer: relative `/api` & `/ws`, reconnect w/ backoff + `since_*` replay & ID deduplication, bounded 120-pt live history, cleanup on unmount.
-- Controls: `auto`, `off`, bounded `manual_water` (1–16s), threshold editor (0≤low<high≤100), `reset`, `set_rain`, `set_fault`, timed `blackout` (1–60s).
+Phase: QA baseline repairs complete (steps/3.md + QA-A-001..004 + minor wording); steps/4.md not started.
+Live stack (unchanged during repair): `smart-nursery` (`web` `:15173`, `api` `:18000`, internal `broker`/`db`, volume `smart-nursery_nursery_data`).
+Local `.env` (gitignored): `API_PORT=18000`, `WEB_PORT=15173` (host `8000`/`5173` used by unrelated processes).
+Repairs applied (rebuilt/verified only on isolated `verdant-qa` `:28000`/`:25173`):
+- `QA-A-001`: `AnalyticsPage.tsx` + `useNurseryStore.ts` abort + latest-request guard on history fetch.
+- `QA-A-002`: `simulator/model.py` configurable MQ-135 persistence (`3`/`3`), hysteresis (`+25`/`+15`), `w=12`, frozen baseline on abnormal/active ticks (`1,400 -> 36` rows/2h, `0` `<=4.5s`).
+- `QA-A-003`: `AlertsPage.tsx` `"loaded events"` label (no invented DB totals).
+- UI wording: `Latest reading`, `Alert history`, `readings`, `Reset controller`, `Manual watering`, `Readings stored`, `Duplicates`.
+- `qa/run-qa.ps1`: builds `simulator`/`api` before unit tests; runs `verdant-qa` isolated & tears down.
 Commands:
-- `docker compose config --quiet`
-- `docker compose run --rm --no-deps simulator python -m unittest -v` (11/11 pass)
-- `docker compose run --rm --no-deps api python -m unittest -v` (12/12 pass)
-- `npm run --prefix web build` / `docker compose build web` (`tsc --noEmit && vite build` pass)
-- `docker compose up -d --wait` (all services running; `api`/`db` healthy; `ws_clients: 1` confirmed)
-Verified in browser: 0 console errors, 0 failed requests (`14/14` 200), live `SIMULATED` + `Live` updates, 4 zones + switching (`Aloe`), all 6 tabs, threshold invalid/valid/restore, `Mint` rain toggle on/off, desktop `1440×900` & mobile `390×844` clean.
-Note: `/health` confirmed Vite `/ws` proxy (`ws_clients: 1`). Backend unchanged in Phase 3.
-Next action: Start `steps/4.md` when requested.
+- `.\qa\run-qa.ps1` (`13/13` sim, `12/12` API, web build, QA tsc, `20/20` Playwright PASS, `39/39` controls)
+- `.\qa\run-qa.ps1 -Suite quick` (11-test smoke subset)
+Details & before/after metrics: `QA-REPORT.md`. Raw artifacts: `qa/artifacts/`.
+Pending: Rebuild/roll `smart-nursery` `simulator`/`web` when owner is ready to deploy repairs live. `QA-A-005` (`ws_clients` brief close lag) deferred to Phase 5.
+Next action: Deploy repairs to live stack if desired, then start `steps/4.md` when requested.

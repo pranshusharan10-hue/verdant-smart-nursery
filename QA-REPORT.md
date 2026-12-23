@@ -69,3 +69,33 @@ All **39 interactive controls** inventoried from `web/src/`:
 
 ## Next Action
 Review `QA-A-001` (Analytics race), `QA-A-002` (MQ-135 debounce/persistence criteria), and `QA-A-003` (Alerts total copy) before Phase 4 repairs, and re-run `01-global-overview.spec.ts` `[synthetic]` test after the `page.reload()` edit.
+
+
+---
+
+## Repair Run Results (`2026-12-23`, Post-Fix Isolated Verification)
+
+Original baseline findings above are preserved intact. All repairs were verified on a fresh isolated `verdant-qa` stack (`127.0.0.1:28000` / `127.0.0.1:25173`); the user's live `smart-nursery` stack remained untouched.
+
+### Bug Runner Fix Found During Repair
+- `qa/run-qa.ps1` previously ran `simulator`/`api` unit tests before `docker compose build`, which could execute stale cached images. Updated to build `simulator` and `api` first when `-SkipBuild` is unset.
+
+### Finding Status After Repair
+
+| ID | Prior Status | New Status | Root Cause & Fix | Before → After Evidence |
+| --- | --- | --- | --- | --- |
+| `QA-A-001` | FAIL | **PASS** | `AnalyticsPage.tsx` `fetchWindow` lacked cancellation and request identity guards; `useNurseryStore.ts` `loadZoneHistory` didn't forward `AbortSignal`. Added `AbortController`, monotonic `reqIdRef` guarding data/loading/error/unmount, and cleared `series` on `>120`-pt zone switch. | Delayed `Tomato` `480 pts` overwriting `Aloe` (`26.36%` vs `0.04%` avg diff) → strict delayed data & delayed `500` error regression tests both **PASS**. |
+| `QA-A-002` | FAIL | **PASS** | `simulator/model.py` drew i.i.d. uniform `rng.randint(480, 530)` and flipped `mq135_trend_warning` on 1 tick while continuously updating baseline. Added env-configurable persistence (`MQ135_ACTIVATE_TICKS=3`, `MQ135_CLEAR_TICKS=3`), hysteresis (`MQ135_TREND_ON=25.0`, `MQ135_TREND_OFF=15.0`), wider rolling window (`MQ135_WINDOW_SIZE=12`), and baseline freeze on candidate/active abnormal readings. Critical pump/sensor protections unchanged. | **2h deterministic (`4×3,600` ticks)**: `700` opens / `1,400` rows / `666` (`95.1%`) `≤4.5s` → `w=6` trial: `51` / `102` / `0` (max `104s`) → **`w=12` final: `18` / `36` (`-97.4%`) / `0` `≤4.5s` (durations `6/12/26s`)**. **Isolated QA run**: `44` total alerts (`28` MQ-135, `13/14 ≤4.5s`) → **`17` total alerts (`0` MQ-135)**. Sustained `+35` stays active with frozen baseline `500.0`. |
+| `QA-A-003` | FAIL | **PASS** | `AlertsPage.tsx` labeled client buffer (`limit=150`, cap `200`) as `"stored events"`. Changed to `"loaded events"` (plus `"(latest loaded window)"` when `alerts.length >= 150`); no invented DB totals. | Verified UI text matches loaded buffer (`≤200`); live DB count not fabricated. |
+| `QA-A-004` | NOT RUN | **PASS** | `01-global-overview.spec.ts` reused same hash and didn't reload SPA; also added explicit clicks on `Retry connection`, `Retry`, `Dismiss status message`, and mobile drawer backdrop. | All `[synthetic]` loading, slow, empty + `Retry connection`, and `503` + `Retry` paths **PASS**. |
+| `QA-A-005` | Observation | **OPEN (Phase 5)** | Transient `ws_clients: 2` briefly after rapid reload; settled to `1` within `5s` poll in every post-fix run (no persistent leak reproduced). | Monitor connection count stability under Phase 5 concurrent load. |
+| `QA-A-006` | Coverage note | **Updated** | Minor UI wording applied: `Latest reading`, `Alert history`, `readings`, `Reset controller`, `Manual watering`, `Readings stored`, `Duplicates`. | **39/39 existing UI controls covered**. Product gaps (Phase 4 demo, `ttl_seconds` UI, server-side alert pagination, date pickers, Firefox/WebKit) remain out of scope for repair. |
+
+### Post-Repair Test Execution Summary (`.\qa\run-qa.ps1`)
+- Simulator unit tests (`test_model.py`): **`13/13 PASS`** (includes `test_mq135_noise_does_not_flap`, `test_mq135_sustained_anomaly_and_recovery`)
+- API unit tests (`test_api.py`): **`12/12 PASS`**
+- Frontend `tsc --noEmit && vite build`: **PASS**
+- QA `tsc --noEmit`: **PASS**
+- Playwright full isolated suite (`verdant-qa`): **`20/20 PASS`** (`2.3m`)
+- Control inventory coverage: **`39/39` existing UI controls covered** (`backdrop click`, `Dismiss status message`, and `Retry`/`Retry connection` now verified)
+- Raw evidence: `qa/artifacts/results.json`, `qa/artifacts/alert-metrics.json`, `qa/artifacts/run.log` (gitignored via `qa/.gitignore`).

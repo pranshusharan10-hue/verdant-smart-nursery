@@ -54,6 +54,12 @@ test.describe("Responsive layouts and drawer keyboard handling", () => {
         await expect(dialog).toBeVisible();
         await page.keyboard.press("Escape");
         await expect(dialog).toBeHidden();
+
+        // Test backdrop click closes mobile drawer
+        await page.getByRole("button", { name: "Open navigation menu" }).click();
+        await expect(dialog).toBeVisible();
+        await page.getByRole("button", { name: "Close navigation backdrop" }).click({ position: { x: vp.width - 12, y: 120 } });
+        await expect(dialog).toBeHidden();
       }
     });
   }

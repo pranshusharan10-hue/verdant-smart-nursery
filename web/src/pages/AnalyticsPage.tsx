@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { zoneLabel } from "../format";
 import type { HistoryResponse, TelemetryReading, ZoneSnapshot } from "../types";
@@ -19,42 +19,81 @@ export function AnalyticsPage({
   selectedZone: ZoneSnapshot;
   onSelectZone: (zone: string) => void;
   liveReadings: TelemetryReading[];
-  loadZoneHistory: (zone: string, limit: number) => Promise<HistoryResponse>;
+  loadZoneHistory: (zone: string, limit: number, signal?: AbortSignal) => Promise<HistoryResponse>;
 }) {
   const [limit, setLimit] = useState<number>(120);
   const [series, setSeries] = useState<TelemetryReading[]>(liveReadings);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqIdRef = useRef(0);
 
-  const fetchWindow = async (zone: string, winLimit: number) => {
-    setLoading(true);
-    setErr(null);
-    try {
-      const res = await loadZoneHistory(zone, winLimit);
-      const ascending = [...res.items].sort((a, b) => a.id - b.id);
-      setSeries(ascending);
-      setHasMore(res.has_more);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "Failed to load history");
-    } finally {
-      setLoading(false);
+  const cancelInFlight = useCallback(() => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
     }
-  };
+  }, []);
+
+  const fetchWindow = useCallback(
+    async (zone: string, winLimit: number) => {
+      cancelInFlight();
+      const reqId = ++reqIdRef.current;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setLoading(true);
+      setErr(null);
+      try {
+        const res = await loadZoneHistory(zone, winLimit, controller.signal);
+        if (controller.signal.aborted || reqId !== reqIdRef.current) return;
+        const ascending = [...res.items].sort((a, b) => a.id - b.id);
+        setSeries(ascending);
+        setHasMore(res.has_more);
+      } catch (e) {
+        if (controller.signal.aborted || reqId !== reqIdRef.current) return;
+        setErr(e instanceof Error ? e.message : "Failed to load history");
+      } finally {
+        if (reqId === reqIdRef.current) {
+          setLoading(false);
+          abortRef.current = null;
+        }
+      }
+    },
+    [cancelInFlight, loadZoneHistory],
+  );
 
   useEffect(() => {
     if (limit <= 120) {
+      reqIdRef.current += 1;
+      cancelInFlight();
       setSeries(liveReadings);
-    } else {
-      void fetchWindow(selectedZone.zone, limit);
+      setHasMore(false);
+      setLoading(false);
+      setErr(null);
+      return;
     }
-  }, [selectedZone.zone, limit]); // eslint-disable-line react-hooks/exhaustive-deps
+    setSeries([]);
+    setHasMore(false);
+    void fetchWindow(selectedZone.zone, limit);
+    return () => {
+      reqIdRef.current += 1;
+      cancelInFlight();
+    };
+  }, [selectedZone.zone, limit, fetchWindow, cancelInFlight]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (limit <= 120) {
       setSeries(liveReadings);
     }
   }, [liveReadings, limit]);
+
+  useEffect(() => {
+    return () => {
+      reqIdRef.current += 1;
+      cancelInFlight();
+    };
+  }, [cancelInFlight]);
 
   const validSoil = series.filter((r) => r.soil_percent !== null).map((r) => r.soil_percent as number);
   const avgSoil = validSoil.length ? validSoil.reduce((a, b) => a + b, 0) / validSoil.length : null;
@@ -73,7 +112,7 @@ export function AnalyticsPage({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4DFD4] bg-white px-4 py-3 shadow-[0_1px_2px_rgba(20,51,34,0.04)]">
         <div className="text-xs text-[#4E564F]">
           <span className="font-semibold text-[#143322]">{zoneLabel(selectedZone.zone)}</span>{" "}
-          · Showing <span className="font-medium tabular-nums">{series.length}</span> committed points
+          · Showing <span className="font-medium tabular-nums">{series.length}</span> readings
           {hasMore ? " (older records available in DB)" : ""}
         </div>
         <div className="flex flex-wrap items-center gap-2">

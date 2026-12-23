@@ -200,17 +200,20 @@ export function useNurseryStore() {
     [applyZoneSnapshotList],
   );
 
-  const loadZoneHistory = useCallback(async (zone: string, limit: number) => {
-    const res = await getZoneHistory(zone, limit);
-    if (!mountedRef.current) return res;
-    if (limit <= MAX_HISTORY_POINTS) {
-      setHistory((prev) => ({
-        ...prev,
-        [zone]: mergeHistory(prev[zone] ?? [], res.items),
-      }));
-    }
-    return res;
-  }, []);
+  const loadZoneHistory = useCallback(
+    async (zone: string, limit: number, signal?: AbortSignal) => {
+      const res = await getZoneHistory(zone, limit, signal);
+      if (!mountedRef.current || signal?.aborted) return res;
+      if (limit <= MAX_HISTORY_POINTS) {
+        setHistory((prev) => ({
+          ...prev,
+          [zone]: mergeHistory(prev[zone] ?? [], res.items),
+        }));
+      }
+      return res;
+    },
+    [],
+  );
 
   const refreshHealth = useCallback(async () => {
     try {

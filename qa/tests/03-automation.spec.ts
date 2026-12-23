@@ -40,8 +40,15 @@ test.describe("A.3 Automation", () => {
       await expect(page.getByRole("status").filter({ hasText: /Applied on mint: thresholds_updated/i })).toBeVisible();
       await waitForZoneCondition("mint", (z) => z.latest.low_threshold === 35.5 && z.latest.high_threshold === 55.5, 8000, "mint thresholds");
 
-      // Audit table shows persisted Applied commands
+      // Audit table shows persisted Applied commands + Duplicates column header
+      await expect(page.getByRole("columnheader", { name: "Duplicates" })).toBeVisible();
       await expect(page.locator("table tbody").getByText("Thresholds Updated").first()).toBeVisible();
+
+      // Exercise status banner dismissal control
+      const dismissBtn = page.getByRole("button", { name: "Dismiss status message" });
+      await expect(dismissBtn).toBeVisible();
+      await dismissBtn.click();
+      await expect(dismissBtn).toBeHidden();
 
       // Reload persists backend state
       await page.reload();
@@ -123,7 +130,7 @@ test.describe("A.3 Automation", () => {
       // Default checkbox unchecked: reset must NOT clear active fault
       const cb = page.getByLabel(/Also clear active simulated faults on reset/i);
       await expect(cb).not.toBeChecked();
-      await page.getByRole("button", { name: /Explicit reset|Reset timeout lockout/i }).click();
+      await page.getByRole("button", { name: /Reset controller|Reset timeout lockout/i }).click();
       await expect(page.getByRole("status").filter({ hasText: /Applied on aloe: reset_complete/i })).toBeVisible();
       await page.waitForTimeout(2500);
       const afterKeep = await apiGet<{ zones: Array<{ zone: string; latest: { faults?: string[] } }> }>("/api/zones");
@@ -131,7 +138,7 @@ test.describe("A.3 Automation", () => {
 
       // Checked: reset clears faults
       await cb.check();
-      await page.getByRole("button", { name: /Explicit reset|Reset timeout lockout/i }).click();
+      await page.getByRole("button", { name: /Reset controller|Reset timeout lockout/i }).click();
       await expect(page.getByRole("status").filter({ hasText: /Applied on aloe: reset_complete/i })).toBeVisible();
       await waitForZoneCondition("aloe", (z) => (z.latest.faults ?? []).length === 0, 8000, "faults cleared");
     } finally {

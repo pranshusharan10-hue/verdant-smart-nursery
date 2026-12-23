@@ -27,7 +27,7 @@ export function CommandLog({
             <th className="py-2 pr-3">Action</th>
             <th className="py-2 pr-3">Status</th>
             <th className="py-2 pr-3">Reason</th>
-            <th className="py-2 text-right">Dupes</th>
+            <th className="py-2 text-right">Duplicates</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-[#F0EDE5]">

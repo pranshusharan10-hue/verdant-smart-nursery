@@ -56,6 +56,12 @@ try {
   }
 
   if (-not $SkipUnit) {
+    if (-not $SkipBuild) {
+      Write-Host "[QA] Building isolated simulator and API images before unit tests..."
+      docker compose -p $Project --env-file $EnvFile -f $ComposeFile build simulator api
+      if ($LASTEXITCODE -ne 0) { throw "Simulator/API image build failed" }
+    }
+
     Write-Host "[QA] Running simulator unit tests..."
     docker compose -p $Project --env-file $EnvFile -f $ComposeFile run --rm --no-deps simulator python -m unittest -v
     if ($LASTEXITCODE -ne 0) { throw "Simulator unit tests failed" }

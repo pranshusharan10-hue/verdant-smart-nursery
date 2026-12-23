@@ -18,7 +18,7 @@ test.describe("A.1 Global and Overview", () => {
       ["Zones", "#zones", /Bay/i],
       ["Analytics", "#analytics", /Temperature and humidity/i],
       ["Automation", "#automation", /Interlocks & lighting schedule/i],
-      ["Alerts", "#alerts", /Persisted transition timeline/i],
+      ["Alerts", "#alerts", /Alert history/i],
       ["Simulation Lab", "#lab", /Software simulation sandbox/i],
       ["Overview", "#overview", /soil moisture/i],
     ] as const) {
@@ -31,7 +31,7 @@ test.describe("A.1 Global and Overview", () => {
     await expect(page).toHaveURL(/#alerts$/);
     await page.reload();
     await expect(page).toHaveURL(/#alerts$/);
-    await expect(page.getByText("Persisted transition timeline")).toBeVisible();
+    await expect(page.getByText("Alert history")).toBeVisible();
 
     await clickNav(page, "Overview");
     await page.getByRole("button", { name: "Open lab" }).click();
@@ -93,7 +93,7 @@ test.describe("A.1 Global and Overview", () => {
     await openApp(page, "overview");
     await waitForLiveWs(page);
 
-    const seqLocator = page.locator("div").filter({ hasText: /^Selected seq/ }).first();
+    const seqLocator = page.locator("div").filter({ hasText: /^Latest reading/ }).first();
     const initialText = await seqLocator.innerText();
     const initialMatch = initialText.match(/#(\d+)/);
     expect(initialMatch).not.toBeNull();
@@ -153,7 +153,11 @@ test.describe("A.1 Global and Overview", () => {
     });
     await page.reload();
     await expect(page.getByText("No zone telemetry available")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Retry connection" })).toBeVisible();
+    const retryEmptyBtn = page.getByRole("button", { name: "Retry connection" });
+    await expect(retryEmptyBtn).toBeVisible();
+    await page.unroute("**/api/zones");
+    await retryEmptyBtn.click();
+    await expect(page.getByRole("tab", { name: /Tomato/i })).toBeVisible({ timeout: 10_000 });
     await page.unrouteAll({ behavior: "ignoreErrors" });
 
     // 3. Unavailable API (503) + recovery via Retry

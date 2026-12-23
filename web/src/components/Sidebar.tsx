@@ -144,7 +144,7 @@ export function Sidebar({
           </span>
         </div>
         <div className="flex items-center justify-between py-0.5">
-          <span className="text-[#6C7066]">Persisted Rows</span>
+          <span className="text-[#6C7066]">Readings stored</span>
           <span className="font-medium text-[#17281E] tabular-nums">
             {totalRows !== null ? totalRows.toLocaleString() : "—"}
           </span>

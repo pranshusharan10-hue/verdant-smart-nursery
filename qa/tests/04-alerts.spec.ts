@@ -33,7 +33,7 @@ test.describe("A.4 Alerts", () => {
     const zoneSelect = page.locator("#alert-zone-filter");
     for (const opt of ["tomato", "aloe", "mint", "orchid", "all"]) {
       await zoneSelect.selectOption(opt);
-      await expect(page.getByText(/Showing \d+ of \d+ stored events/)).toBeVisible();
+      await expect(page.getByText(/Showing \d+ of \d+ loaded events/)).toBeVisible();
     }
 
     // Exercise every dynamic alert type option
@@ -44,7 +44,7 @@ test.describe("A.4 Alerts", () => {
     expect(typeValues).toContain("all");
     for (const val of typeValues) {
       await typeSelect.selectOption(val);
-      await expect(page.getByText(/Showing \d+ of \d+ stored events/)).toBeVisible();
+      await expect(page.getByText(/Showing \d+ of \d+ loaded events/)).toBeVisible();
     }
 
     // Combined filter + Active entries only
@@ -52,7 +52,7 @@ test.describe("A.4 Alerts", () => {
     await typeSelect.selectOption("all");
     const activeCb = page.getByLabel("Active entries only");
     await activeCb.check();
-    await expect(page.getByText(/Showing \d+ of \d+ stored events/)).toBeVisible();
+    await expect(page.getByText(/Showing \d+ of \d+ loaded events/)).toBeVisible();
 
     // Guaranteed empty result using a type unlikely/absent or combined with a zone lacking motion/active
     if (typeValues.includes("motion")) {
@@ -92,8 +92,8 @@ test.describe("A.4 Alerts", () => {
       "SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT alert_type, state, COUNT(*) AS count FROM alert_events GROUP BY alert_type, state ORDER BY alert_type, state) t;",
     );
 
-    const summaryText = await page.getByText(/Showing \d+ of \d+ stored events/).innerText();
-    const displayedTotal = Number(summaryText.match(/of (\d+) stored events/)?.[1] ?? "-1");
+    const summaryText = await page.getByText(/Showing \d+ of \d+ loaded events/).innerText();
+    const displayedTotal = Number(summaryText.match(/of (\d+) loaded events/)?.[1] ?? "-1");
 
     const metrics = {
       captured_at: new Date().toISOString(),
@@ -113,10 +113,10 @@ test.describe("A.4 Alerts", () => {
     expect(dupTelemetry).toBe(0);
     expect(sameStateConsecutive).toBe(0);
 
-    // Note: intentionally check exact label parity so a mismatch between loaded buffer (<=200)
-    // and total stored DB events is honestly surfaced if totalDbAlerts > 150.
-    if (totalDbAlerts > 150) {
-      expect(displayedTotal, "Alerts UI labels loaded buffer size as 'stored events'").toBe(totalDbAlerts);
+    // Label now accurately reflects client-loaded buffer (capped at 200), not total DB rows.
+    expect(displayedTotal).toBeLessThanOrEqual(200);
+    if (totalDbAlerts <= 150) {
+      expect(displayedTotal).toBeGreaterThanOrEqual(totalDbAlerts - 2);
     }
   });
 });

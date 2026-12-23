@@ -89,8 +89,11 @@ export function AlertsPage({
       <section className="rounded-xl border border-[#E4DFD4] bg-white p-5 shadow-[0_1px_2px_rgba(20,51,34,0.04)]">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-[#143322]">Persisted transition timeline</h2>
-            <p className="text-xs text-[#6C7066]">Showing {filtered.length} of {alerts.length} stored events</p>
+            <h2 className="text-sm font-semibold text-[#143322]">Alert history</h2>
+            <p className="text-xs text-[#6C7066]">
+              Showing {filtered.length} of {alerts.length} loaded events
+              {alerts.length >= 150 ? " (latest loaded window)" : ""}
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
