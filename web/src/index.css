@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #f6f4ee;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f0ede5;
+  --color-border: #e4dfd4;
+  --color-border-strong: #d1c9ba;
+  --color-ink: #17281e;
+  --color-ink-secondary: #4e564f;
+  --color-ink-muted: #6c7066;
+  --color-forest-900: #143322;
+  --color-forest-800: #1c462f;
+  --color-forest-700: #255a3d;
+  --color-forest-100: #e5efe9;
+  --color-forest-200: #c8ded1;
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+  }
+
+  body {
+    margin: 0;
+    overflow-x: hidden;
+  }
+
+  button:not(:disabled),
+  select:not(:disabled),
+  a {
+    cursor: pointer;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Restrained scrollbar matching warm neutral surface */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d1c9ba;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #b5ab99;
+}
