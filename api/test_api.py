@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from config import Settings
+from demo import DemoRunner
 from ingest import TelemetryIngestor
 from main import create_app
 from validation import (
@@ -196,6 +197,9 @@ class TestIngestor(unittest.TestCase):
         self.assertIn("/api/alerts", paths)
         self.assertIn("/api/zones/{zone}/commands", paths)
         self.assertIn("/api/zones/{zone}/commands/{command_id}", paths)
+        self.assertIn("/api/demo/status", paths)
+        self.assertIn("/api/demo/start", paths)
+        self.assertIn("/api/demo/restore", paths)
         self.assertIn("/ws", paths)
 
     def test_command_and_ack_validation(self):
@@ -212,6 +216,9 @@ class TestIngestor(unittest.TestCase):
             {"action": "manual_water", "params": {"duration_seconds": 17}},
             {"action": "manual_water", "params": {"duration_seconds": 0}},
             {"action": "blackout", "params": {"duration_seconds": 61}},
+            {"action": "set_soil", "params": {"soil_percent": 101}},
+            {"action": "set_soil", "params": {"soil_percent": -1}},
+            {"action": "set_soil", "params": {"soil_percent": True}},
             {"action": "set_fault", "params": {"fault": "bogus", "enabled": True}},
             {"action": "set_fault", "params": {"fault": "none", "enabled": True}},
             {"action": "set_rain", "params": {"enabled": "yes"}},
@@ -286,6 +293,16 @@ class TestIngestor(unittest.TestCase):
         )
         self.assertEqual(ack_res, "queued")
         self.assertEqual(ingestor.health_snapshot()["counters"]["acks_received"], 1)
+
+    def test_demo_runner_prevents_overlap(self):
+        fake_db = MagicMock()
+        fake_ingestor = MagicMock()
+        fake_ingestor.health_snapshot.return_value = {"mqtt_connected": True}
+        runner = DemoRunner(fake_db, fake_ingestor)
+        runner._state["status"] = "running"
+        status, started = runner.start()
+        self.assertFalse(started)
+        self.assertEqual(status["status"], "running")
 
 
 if __name__ == "__main__":

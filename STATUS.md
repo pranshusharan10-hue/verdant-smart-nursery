@@ -1,16 +1,15 @@
 # Status
-Phase: QA baseline repairs complete (steps/3.md + QA-A-001..004 + minor wording); steps/4.md not started.
-Live stack (unchanged during repair): `smart-nursery` (`web` `:15173`, `api` `:18000`, internal `broker`/`db`, volume `smart-nursery_nursery_data`).
-Local `.env` (gitignored): `API_PORT=18000`, `WEB_PORT=15173` (host `8000`/`5173` used by unrelated processes).
-Repairs applied (rebuilt/verified only on isolated `verdant-qa` `:28000`/`:25173`):
-- `QA-A-001`: `AnalyticsPage.tsx` + `useNurseryStore.ts` abort + latest-request guard on history fetch.
-- `QA-A-002`: `simulator/model.py` configurable MQ-135 persistence (`3`/`3`), hysteresis (`+25`/`+15`), `w=12`, frozen baseline on abnormal/active ticks (`1,400 -> 36` rows/2h, `0` `<=4.5s`).
-- `QA-A-003`: `AlertsPage.tsx` `"loaded events"` label (no invented DB totals).
-- UI wording: `Latest reading`, `Alert history`, `readings`, `Reset controller`, `Manual watering`, `Readings stored`, `Duplicates`.
-- `qa/run-qa.ps1`: builds `simulator`/`api` before unit tests; runs `verdant-qa` isolated & tears down.
+Phase: steps/4.md (Phase 4 guided failure recovery + Section B QA) complete and verified on isolated `verdant-qa` (`:28000`/`:25173`).
+Live stack (untouched): `smart-nursery` (`web` `:15173`, `api` `:18000`, internal `broker`/`db`, volume `smart-nursery_nursery_data`).
+Local `.env` (gitignored): `API_PORT=18000`, `WEB_PORT=15173`.
+Phase 4 additions (`API.md` updated):
+- `simulator/model.py`: `local_cutoff_at`/`local_cutoff_reason`/`local_cutoff_elapsed_seconds` in `recovery_summary`, plus `set_soil` command (`0..100`, preserves lockouts).
+- `api/demo.py` + `demo_runs` table: server-side `GET /api/demo/status`, `POST /api/demo/start` (`409` overlap guard), `POST /api/demo/restore` (safe mid-blackout wait + snapshot restore), WS `type: "demo"`.
+- `web/src/components/DemoPanel.tsx` in Simulation Lab: one-click `Start Demo` / `Restore`, 7-step timeline, expected vs observed, evidence, PASS/FAIL summary, failure explanation.
 Commands:
-- `.\qa\run-qa.ps1` (`13/13` sim, `12/12` API, web build, QA tsc, `20/20` Playwright PASS, `39/39` controls)
+- `.\qa\run-qa.ps1` (`14/14` sim, `13/13` API, web build, QA tsc, `24/24` Playwright PASS, `41/41` controls)
 - `.\qa\run-qa.ps1 -Suite quick` (11-test smoke subset)
-Details & before/after metrics: `QA-REPORT.md`. Raw artifacts: `qa/artifacts/`.
-Pending: Rebuild/roll `smart-nursery` `simulator`/`web` when owner is ready to deploy repairs live. `QA-A-005` (`ws_clients` brief close lag) deferred to Phase 5.
-Next action: Deploy repairs to live stack if desired, then start `steps/4.md` when requested.
+Measured: Cutoff `16s` (runs 1 & 2), recovery `21.68s`/`21.69s`, `10` suppressed ticks, restore `1.3s`; broker restart recovery `8.4s` (`468 -> 472` rows, `0` dupes); `0` MQ-135 cycles.
+Evidence: `QA-REPORT.md`, `qa/artifacts/phase4-metrics.json`, `qa/artifacts/broker-recovery.json`, `qa/artifacts/alert-metrics.json`.
+Pending: Live `smart-nursery` rebuild (`docker compose up -d --build simulator api web`) when owner chooses; `QA-A-005` deferred to Phase 5.
+Next action: Start `steps/5.md` when requested.

@@ -205,8 +205,12 @@ export default function App() {
               onSelectZone={setSelectedZoneName}
               alerts={store.alerts}
               commands={store.commands}
+              demoStatus={store.demoStatus}
+              mqttConnected={store.mqttConnected}
               inFlightActions={store.inFlightActions}
               onSendCommand={store.sendCommand}
+              onStartDemo={store.startDemo}
+              onRestoreDemo={store.restoreDemo}
             />
           )}
         </main>

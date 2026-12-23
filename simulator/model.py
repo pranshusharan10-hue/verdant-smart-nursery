@@ -93,6 +93,12 @@ class Zone:
     _blackout_suppressed_ticks: int = 0
     _blackout_suppressed_commands: int = 0
     _blackout_decisions: list[str] = field(default_factory=list)
+    _blackout_cutoff_at: str | None = None
+    _blackout_cutoff_reason: str | None = None
+    _blackout_cutoff_elapsed_s: float | None = None
+    _last_cutoff_at: str | None = None
+    _last_cutoff_reason: str | None = None
+    _last_cutoff_elapsed_s: float | None = None
     _pending_recovery: dict[str, object] | None = None
     _cmd_cache: OrderedDict[str, dict[str, object]] = field(default_factory=OrderedDict)
 
@@ -266,12 +272,18 @@ class Zone:
                 "decisions": list(self._blackout_decisions),
                 "locked": self.locked,
                 "reason": reason,
+                "local_cutoff_at": self._blackout_cutoff_at,
+                "local_cutoff_reason": self._blackout_cutoff_reason,
+                "local_cutoff_elapsed_seconds": self._blackout_cutoff_elapsed_s,
             }
             self._blackout_until_mono = None
             self._blackout_started_at = None
             self._blackout_suppressed_ticks = 0
             self._blackout_suppressed_commands = 0
             self._blackout_decisions = []
+            self._blackout_cutoff_at = None
+            self._blackout_cutoff_reason = None
+            self._blackout_cutoff_elapsed_s = None
         summary = self._pending_recovery
         self._pending_recovery = None
         return summary
@@ -290,13 +302,26 @@ class Zone:
         water = 5.1 if self.pump and "no_flow" not in active_faults else 0
         self.soil = max(0, min(100, self.soil + water + 3 * effective_rain - evaporation))
         reading, soil_stuck = self._measure_soil(active_faults)
+        was_pump_on = self.pump
+        pump_started_before = self._pump_started_mono
         reason = self.decide(reading, now_mono=now_mono)
+        ts = timestamp or datetime.now(timezone.utc).isoformat()
+        if was_pump_on and not self.pump and reason == "timeout_lock":
+            self._last_cutoff_at = ts
+            self._last_cutoff_reason = reason
+            if now_mono is not None and pump_started_before is not None:
+                self._last_cutoff_elapsed_s = round(max(0.0, now_mono - pump_started_before), 2)
+            else:
+                self._last_cutoff_elapsed_s = None
+            if self._blackout_until_mono is not None:
+                self._blackout_cutoff_at = ts
+                self._blackout_cutoff_reason = reason
+                self._blackout_cutoff_elapsed_s = self._last_cutoff_elapsed_s
         ldr_raw = round(3900 * sun * (0.45 if effective_rain else 1))
         mq135_raw = rng.randint(480, 530)
         temp_rounded = round(temp, 2)
         self._update_light(hour, ldr_raw)
         mq135_baseline = self._update_warnings(temp_rounded, mq135_raw)
-        ts = timestamp or datetime.now(timezone.utc).isoformat()
         recovery_summary = self._update_blackout(now_mono, ts, reason)
         manual_rem = 0.0
         if self.mode == "manual" and self._manual_deadline_mono is not None and now_mono is not None:
@@ -482,7 +507,22 @@ class Zone:
             self._blackout_suppressed_ticks = 0
             self._blackout_suppressed_commands = 0
             self._blackout_decisions = []
+            self._blackout_cutoff_at = None
+            self._blackout_cutoff_reason = None
+            self._blackout_cutoff_elapsed_s = None
             return make_ack("applied", "blackout_started")
+
+        if action == "set_soil":
+            soil_val = params.get("soil_percent")
+            if not _is_finite_num(soil_val):
+                return make_ack("rejected", "invalid_soil_percent")
+            soil_f = float(soil_val)
+            if not 0.0 <= soil_f <= 100.0:
+                return make_ack("rejected", "invalid_soil_percent")
+            self.soil = round(soil_f, 2)
+            self._stuck_value = None
+            self._stuck_ticks = 0
+            return make_ack("applied", "soil_updated")
 
         if action == "reset":
             clear_faults = params.get("clear_faults", False)
@@ -493,6 +533,9 @@ class Zone:
             self.run_ticks = 0
             self._pump_started_mono = None
             self._manual_deadline_mono = None
+            self._last_cutoff_at = None
+            self._last_cutoff_reason = None
+            self._last_cutoff_elapsed_s = None
             if self.mode == "manual":
                 self.mode = "auto"
             if clear_faults:

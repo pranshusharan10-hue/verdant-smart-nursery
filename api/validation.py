@@ -428,4 +428,13 @@ def validate_command_request(
             raise ValidationError(f"duration_seconds must be between 1 and {MAX_BLACKOUT_SECONDS}")
         return action, command_id, {"duration_seconds": duration}, ttl_seconds
 
+    if action == "set_soil":
+        _require_no_extra_keys(params_raw, frozenset({"soil_percent"}), "params")
+        if "soil_percent" not in params_raw:
+            raise ValidationError("soil_percent is required")
+        soil = _require_finite_number(params_raw, "soil_percent")
+        if not 0.0 <= soil <= 100.0:
+            raise ValidationError("soil_percent must be between 0 and 100")
+        return action, command_id, {"soil_percent": round(soil, 2)}, ttl_seconds
+
     raise ValidationError(f"unsupported action: {action}")

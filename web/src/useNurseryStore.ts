@@ -4,17 +4,21 @@ import {
   buildWsUrl,
   getAlerts,
   getCommand,
+  getDemoStatus,
   getHealth,
   getZoneCommands,
   getZoneHistory,
   getZones,
   postZoneCommand,
+  restoreDemo,
+  startDemo,
 } from "./api";
 import { compareZones } from "./format";
 import type {
   AlertEvent,
   CommandRecord,
   CommandRequestBody,
+  DemoStatus,
   HealthResponse,
   TelemetryReading,
   WsConnectionState,
@@ -81,6 +85,7 @@ export function useNurseryStore() {
   const [history, setHistory] = useState<Record<string, TelemetryReading[]>>({});
   const [alerts, setAlerts] = useState<AlertEvent[]>([]);
   const [commands, setCommands] = useState<CommandRecord[]>([]);
+  const [demoStatus, setDemoStatus] = useState<DemoStatus | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [staleAfterSeconds, setStaleAfterSeconds] = useState<number>(DEFAULT_STALE_AFTER);
   const [wsState, setWsState] = useState<WsConnectionState>("connecting");
@@ -127,13 +132,15 @@ export function useNurseryStore() {
   const hydrateAll = useCallback(
     async (signal?: AbortSignal) => {
       try {
-        const [healthRes, zonesRes, alertsRes] = await Promise.all([
+        const [healthRes, zonesRes, alertsRes, demoRes] = await Promise.all([
           getHealth(signal).catch(() => null),
           getZones(signal),
           getAlerts({ limit: 150 }, signal),
+          getDemoStatus(signal).catch(() => null),
         ]);
         if (!mountedRef.current || signal?.aborted) return;
 
+        if (demoRes) setDemoStatus(demoRes);
         if (healthRes) {
           setHealth(healthRes);
           setMqttConnected(healthRes.mqtt_connected);
@@ -350,6 +357,15 @@ export function useNurseryStore() {
         return;
       }
 
+      if (env.type === "demo") {
+        const d = env.data as unknown as DemoStatus;
+        if (d && typeof d.status === "string" && Array.isArray(d.steps)) {
+          setDemoStatus(d);
+        }
+        setLastSyncedAt(nowIso);
+        return;
+      }
+
       if (env.type === "status") {
         if (typeof env.data.mqtt_connected === "boolean") {
           setMqttConnected(env.data.mqtt_connected);
@@ -526,12 +542,43 @@ export function useNurseryStore() {
     return acc + types.size;
   }, 0);
 
+  const handleStartDemo = useCallback(async () => {
+    setBanner("tomato", "demo_start", "pending", "Starting guided failure demo on Tomato…");
+    try {
+      const res = await startDemo();
+      if (!mountedRef.current) return null;
+      setDemoStatus(res);
+      return res;
+    } catch (err) {
+      if (!mountedRef.current) return null;
+      const msg = err instanceof ApiError ? err.message : err instanceof Error ? err.message : "Failed to start demo";
+      setBanner("tomato", "demo_start", "error", `Demo start failed: ${msg}`);
+      return null;
+    }
+  }, [setBanner]);
+
+  const handleRestoreDemo = useCallback(async () => {
+    setBanner("tomato", "demo_restore", "pending", "Restoring Tomato to original settings…");
+    try {
+      const res = await restoreDemo();
+      if (!mountedRef.current) return null;
+      setDemoStatus(res);
+      return res;
+    } catch (err) {
+      if (!mountedRef.current) return null;
+      const msg = err instanceof ApiError ? err.message : err instanceof Error ? err.message : "Failed to restore demo";
+      setBanner("tomato", "demo_restore", "error", `Restore failed: ${msg}`);
+      return null;
+    }
+  }, [setBanner]);
+
   return {
     zones: zoneList,
     zonesByName: Object.fromEntries(zoneList.map((z) => [z.zone, z])),
     history,
     alerts,
     commands,
+    demoStatus,
     health,
     staleAfterSeconds,
     wsState,
@@ -550,6 +597,8 @@ export function useNurseryStore() {
     },
     loadZoneHistory,
     sendCommand,
+    startDemo: handleStartDemo,
+    restoreDemo: handleRestoreDemo,
     maxHistoryPoints: MAX_HISTORY_POINTS,
   };
 }

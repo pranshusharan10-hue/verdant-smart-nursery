@@ -164,12 +164,41 @@ export type CommandRequestBody =
   | { action: "set_rain"; params: { enabled: boolean }; ttl_seconds?: number; command_id?: string }
   | { action: "set_fault"; params: { fault: "none" } | { fault: FaultKind; enabled: boolean }; ttl_seconds?: number; command_id?: string }
   | { action: "blackout"; params: { duration_seconds: number }; ttl_seconds?: number; command_id?: string }
+  | { action: "set_soil"; params: { soil_percent: number }; ttl_seconds?: number; command_id?: string }
   | { action: "reset"; params?: { clear_faults?: boolean }; ttl_seconds?: number; command_id?: string };
+
+export type DemoRunStatus = "idle" | "running" | "passed" | "failed" | "restoring" | "restored";
+export type DemoStepStatus = "pending" | "running" | "pass" | "fail";
+
+export interface DemoStep {
+  id: string;
+  label: string;
+  expected: string;
+  observed: string | null;
+  status: DemoStepStatus;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface DemoStatus {
+  source: string;
+  run_id: string | null;
+  zone: string;
+  status: DemoRunStatus;
+  summary: "PASS" | "FAIL" | null;
+  started_at: string | null;
+  finished_at: string | null;
+  restore_available: boolean;
+  saved_snapshot: Record<string, unknown> | null;
+  failure_explanation: string | null;
+  steps: DemoStep[];
+  evidence: Record<string, unknown>;
+}
 
 export type WsConnectionState = "connecting" | "live" | "reconnecting" | "offline";
 
 export interface WsEnvelope {
-  type: "snapshot" | "telemetry" | "alert" | "command" | "status" | "heartbeat";
+  type: "snapshot" | "telemetry" | "alert" | "command" | "demo" | "status" | "heartbeat";
   id?: number;
   replayed?: boolean;
   data: Record<string, unknown>;

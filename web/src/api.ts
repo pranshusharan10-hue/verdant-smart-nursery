@@ -3,6 +3,7 @@ import type {
   CommandRecord,
   CommandRequestBody,
   CommandsResponse,
+  DemoStatus,
   HealthResponse,
   HistoryResponse,
   ZonesResponse,
@@ -107,6 +108,18 @@ export async function postZoneCommand(
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+export function getDemoStatus(signal?: AbortSignal): Promise<DemoStatus> {
+  return fetchJson<DemoStatus>("/api/demo/status", { signal });
+}
+
+export function startDemo(): Promise<DemoStatus> {
+  return fetchJson<DemoStatus>("/api/demo/start", { method: "POST" });
+}
+
+export function restoreDemo(): Promise<DemoStatus> {
+  return fetchJson<DemoStatus>("/api/demo/restore", { method: "POST" });
 }
 
 export function buildWsUrl(params: {

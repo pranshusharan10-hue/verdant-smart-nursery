@@ -147,8 +147,29 @@ class TestModel(unittest.TestCase):
         self.assertEqual(recovered["recovery_summary"]["suppressed_commands"], 1)
         self.assertGreater(recovered["recovery_summary"]["suppressed_ticks"], 0)
         self.assertTrue(recovered["recovery_summary"]["locked"])
+        self.assertIsNotNone(recovered["recovery_summary"]["local_cutoff_at"])
+        self.assertEqual(recovered["recovery_summary"]["local_cutoff_reason"], "timeout_lock")
+        self.assertIsNotNone(recovered["recovery_summary"]["local_cutoff_elapsed_seconds"])
         after = z2.tick(10, "b", now_mono=20.0)
         self.assertIsNone(after["recovery_summary"])
+
+    def test_set_soil_and_combined_faults(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 23, 10, 0, 0, tzinfo=timezone.utc)
+        z = zones()[0]
+        base = dict(schema_version=1, device_id="sim-tomato", zone="tomato", expires_at="2026-12-23T10:01:00+00:00")
+        bad = z.handle_command({**base, "command_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", "action": "set_soil", "params": {"soil_percent": 105}}, now_utc=now, now_mono=0.0)
+        self.assertEqual(bad["status"], "rejected")
+        ok = z.handle_command({**base, "command_id": "ffffffff-ffff-4fff-8fff-ffffffffffff", "action": "set_soil", "params": {"soil_percent": 29.0}}, now_utc=now, now_mono=0.0)
+        self.assertEqual(ok["status"], "applied")
+        self.assertEqual(z.soil, 29.0)
+        # Combined stuck_soil + invalid_soil must still halt pump (invalid_soil wins)
+        z.handle_command({**base, "command_id": "12121212-1212-4212-8212-121212121212", "action": "set_fault", "params": {"fault": "stuck_soil", "enabled": True}}, now_utc=now, now_mono=1.0)
+        z.handle_command({**base, "command_id": "13131313-1313-4313-8313-131313131313", "action": "set_fault", "params": {"fault": "invalid_soil", "enabled": True}}, now_utc=now, now_mono=1.0)
+        row = z.tick(1, "b", now_mono=2.0)
+        self.assertIsNone(row["soil_percent"])
+        self.assertFalse(row["pump_on"])
+        self.assertEqual(row["reason"], "invalid_soil")
 
     def test_grow_light_and_warnings(self):
         z = zones()[0]
