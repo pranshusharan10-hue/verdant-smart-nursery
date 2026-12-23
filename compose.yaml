@@ -39,7 +39,7 @@ services:
       INGEST_QUEUE_MAXSIZE: "1024"
       PYTHONUNBUFFERED: "1"
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
       broker:
         condition: service_started

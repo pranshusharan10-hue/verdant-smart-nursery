@@ -7,7 +7,12 @@ from unittest.mock import MagicMock, patch
 from config import Settings
 from ingest import TelemetryIngestor
 from main import create_app
-from validation import ValidationError, validate_telemetry
+from validation import (
+    ValidationError,
+    validate_ack,
+    validate_command_request,
+    validate_telemetry,
+)
 
 
 def sample_payload(**overrides) -> dict[str, object]:
@@ -143,13 +148,15 @@ class TestIngestor(unittest.TestCase):
         self.assertEqual(snap["counters"]["dropped_full"], 1)
 
     def test_resubscribes_on_connect(self):
-        settings = Settings(mqtt_topic="nursery/v1/+/telemetry")
+        settings = Settings(mqtt_topic="nursery/v1/+/telemetry", mqtt_ack_topic="nursery/v1/+/ack")
         ingestor = TelemetryIngestor(settings, MagicMock())
         client = MagicMock()
         client.subscribe.return_value = (0, 1)
         reason = MagicMock(is_failure=False)
         ingestor._on_connect(client, None, None, reason, None)
-        client.subscribe.assert_called_once_with("nursery/v1/+/telemetry", qos=1)
+        self.assertEqual(client.subscribe.call_count, 2)
+        client.subscribe.assert_any_call("nursery/v1/+/telemetry", qos=1)
+        client.subscribe.assert_any_call("nursery/v1/+/ack", qos=1)
         self.assertTrue(ingestor.health_snapshot()["mqtt_connected"])
         ingestor._on_disconnect(client, None, None, MagicMock(), None)
         self.assertFalse(ingestor.health_snapshot()["mqtt_connected"])
@@ -162,15 +169,18 @@ class TestIngestor(unittest.TestCase):
         ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=1)))
         ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=1)))
 
-        def fake_insert(_conn, _event, _received_at):
+        def fake_insert(_conn, _event, _received_at, **_kwargs):
             if fake_insert.calls == 0:
                 fake_insert.calls += 1
-                return True
+                return 42
             ingestor._stop_event.set()
-            return False
+            return None
 
         fake_insert.calls = 0
-        with patch("ingest.insert_event_on_conn", side_effect=fake_insert):
+        with (
+            patch("ingest.load_alert_seed_on_conn", return_value=({}, {})),
+            patch("ingest.insert_event_on_conn", side_effect=fake_insert),
+        ):
             ingestor._writer_loop()
         counters = ingestor.health_snapshot()["counters"]
         self.assertEqual(counters["inserted"], 1)
@@ -182,6 +192,100 @@ class TestIngestor(unittest.TestCase):
         paths = {route.path for route in app.routes}
         self.assertIn("/health", paths)
         self.assertIn("/api/zones", paths)
+        self.assertIn("/api/zones/{zone}/history", paths)
+        self.assertIn("/api/alerts", paths)
+        self.assertIn("/api/zones/{zone}/commands", paths)
+        self.assertIn("/api/zones/{zone}/commands/{command_id}", paths)
+        self.assertIn("/ws", paths)
+
+    def test_command_and_ack_validation(self):
+        action, cmd_id, params, ttl = validate_command_request(
+            encode({"action": "set_thresholds", "params": {"low": 25, "high": 60}, "ttl_seconds": 12})
+        )
+        self.assertEqual((action, cmd_id, params, ttl), ("set_thresholds", None, {"low": 25.0, "high": 60.0}, 12))
+
+        for bad in (
+            {"action": "set_thresholds", "params": {"low": 60, "high": 60}},
+            {"action": "set_thresholds", "params": {"low": 70, "high": 40}},
+            {"action": "set_thresholds", "params": {"low": -1, "high": 40}},
+            {"action": "set_thresholds", "params": {"low": True, "high": 40}},
+            {"action": "manual_water", "params": {"duration_seconds": 17}},
+            {"action": "manual_water", "params": {"duration_seconds": 0}},
+            {"action": "blackout", "params": {"duration_seconds": 61}},
+            {"action": "set_fault", "params": {"fault": "bogus", "enabled": True}},
+            {"action": "set_fault", "params": {"fault": "none", "enabled": True}},
+            {"action": "set_rain", "params": {"enabled": "yes"}},
+            {"action": "auto", "params": {"extra": 1}},
+            {"action": "unknown", "params": {}},
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValidationError):
+                    validate_command_request(encode(bad))
+
+        ack_topic = "nursery/v1/sim-tomato/ack"
+        ack = validate_ack(
+            ack_topic,
+            encode({
+                "schema_version": 1,
+                "command_id": "1313d73b-b921-40bf-b400-8b74e753f431",
+                "device_id": "sim-tomato",
+                "zone": "tomato",
+                "status": "applied",
+                "duplicate": False,
+                "reason": "mode_auto",
+                "acked_at": "2026-12-23T08:00:00+00:00",
+                "state": {"mode": "auto"},
+            }),
+        )
+        self.assertEqual(ack.status, "applied")
+        with self.assertRaises(ValidationError):
+            validate_ack("nursery/v1/sim-aloe/ack", encode({
+                "schema_version": 1,
+                "command_id": "1313d73b-b921-40bf-b400-8b74e753f431",
+                "device_id": "sim-tomato",
+                "zone": "tomato",
+                "status": "applied",
+                "acked_at": "2026-12-23T08:00:00+00:00",
+            }))
+
+    def test_additive_telemetry_meta_and_ack_queue(self):
+        payload = sample_payload(
+            mode="auto",
+            locked=False,
+            rain=True,
+            grow_light_on=True,
+            grow_light_reason="daytime_low_light",
+            faults=["no_flow"],
+            soil_stuck=False,
+            high_temp_warning=False,
+            mq135_trend_warning=False,
+            mq135_baseline=500.0,
+            low_threshold=35.0,
+            high_threshold=55.0,
+            manual_remaining_seconds=0.0,
+            recovery_summary={"suppressed_ticks": 3},
+        )
+        event = validate_telemetry(TOPIC, encode(payload))
+        self.assertEqual(event.meta["faults"], ["no_flow"])
+        self.assertEqual(event.meta["recovery_summary"], {"suppressed_ticks": 3})
+
+        with self.assertRaises(ValidationError):
+            validate_telemetry(TOPIC, encode(sample_payload(faults=["not_a_fault"])))
+
+        ingestor = TelemetryIngestor(Settings(queue_maxsize=4), MagicMock())
+        ack_res = ingestor.handle_raw_message(
+            "nursery/v1/sim-tomato/ack",
+            encode({
+                "schema_version": 1,
+                "command_id": "1313d73b-b921-40bf-b400-8b74e753f431",
+                "device_id": "sim-tomato",
+                "zone": "tomato",
+                "status": "applied",
+                "acked_at": "2026-12-23T08:00:00+00:00",
+            }),
+        )
+        self.assertEqual(ack_res, "queued")
+        self.assertEqual(ingestor.health_snapshot()["counters"]["acks_received"], 1)
 
 
 if __name__ == "__main__":

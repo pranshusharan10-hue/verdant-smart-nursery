@@ -1,9 +1,12 @@
-"""Single-worker FastAPI service exposing ingestion health and latest zone state."""
+"""Single-worker FastAPI service: ingestion, history, alerts, commands, and WS stream."""
+import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 import logging
 import time
+from uuid import uuid4
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 import psycopg
 from psycopg_pool import PoolTimeout
@@ -11,6 +14,14 @@ from psycopg_pool import PoolTimeout
 from config import Settings
 from db import Database
 from ingest import TelemetryIngestor
+from validation import (
+    ValidationError,
+    parse_utc_timestamp,
+    parse_uuid,
+    validate_command_request,
+    validate_zone_id,
+)
+from ws import WsHub
 
 logging.basicConfig(
     level=logging.INFO,
@@ -22,10 +33,12 @@ logger = logging.getLogger("nursery.api")
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or Settings.from_env()
     db = Database(cfg)
-    ingestor = TelemetryIngestor(cfg, db)
+    ws_hub = WsHub()
+    ingestor = TelemetryIngestor(cfg, db, ws_hub=ws_hub)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        ws_hub.bind_loop(asyncio.get_running_loop())
         for attempt in range(1, 11):
             try:
                 db.init_schema()
@@ -44,9 +57,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ingestor.stop()
             db.close()
 
-    app = FastAPI(title="Smart Nursery Ingestion API", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="Smart Nursery API", version="2.0.0", lifespan=lifespan)
     app.state.db = db
     app.state.ingestor = ingestor
+    app.state.ws_hub = ws_hub
 
     @app.get("/health")
     def health() -> JSONResponse:
@@ -71,8 +85,243 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return JSONResponse(status_code=503, content={"detail": "database unavailable"})
         return JSONResponse(
             status_code=200,
-            content={"source": "simulated", "count": len(rows), "zones": rows},
+            content={
+                "source": "simulated",
+                "stale_after_seconds": cfg.stale_after_seconds,
+                "count": len(rows),
+                "zones": rows,
+            },
         )
+
+    @app.get("/api/zones/{zone}/history")
+    def zone_history(
+        zone: str,
+        limit: int = Query(default=100, ge=1, le=500),
+        since: str | None = Query(default=None),
+        until: str | None = Query(default=None),
+    ) -> JSONResponse:
+        try:
+            zone_id = validate_zone_id(zone)
+            since_dt = parse_utc_timestamp(since, "since") if since is not None else None
+            until_dt = parse_utc_timestamp(until, "until") if until is not None else None
+        except ValidationError as exc:
+            return JSONResponse(status_code=422, content={"detail": str(exc)})
+        if since_dt is not None and until_dt is not None and since_dt > until_dt:
+            return JSONResponse(status_code=422, content={"detail": "since must be <= until"})
+        try:
+            items, has_more = db.fetch_zone_history(zone_id, limit=limit, since=since_dt, until=until_dt)
+        except (psycopg.Error, PoolTimeout):
+            return JSONResponse(status_code=503, content={"detail": "database unavailable"})
+        return JSONResponse(
+            status_code=200,
+            content={
+                "source": "simulated",
+                "zone": zone_id,
+                "count": len(items),
+                "limit": limit,
+                "has_more": has_more,
+                "items": items,
+            },
+        )
+
+    @app.get("/api/alerts")
+    def alerts(
+        zone: str | None = Query(default=None),
+        active_only: bool = Query(default=False),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> JSONResponse:
+        zone_id: str | None = None
+        if zone is not None:
+            try:
+                zone_id = validate_zone_id(zone)
+            except ValidationError as exc:
+                return JSONResponse(status_code=422, content={"detail": str(exc)})
+        try:
+            items = db.fetch_alerts(zone=zone_id, active_only=active_only, limit=limit)
+        except (psycopg.Error, PoolTimeout):
+            return JSONResponse(status_code=503, content={"detail": "database unavailable"})
+        return JSONResponse(
+            status_code=200,
+            content={
+                "source": "simulated",
+                "zone": zone_id,
+                "active_only": active_only,
+                "count": len(items),
+                "items": items,
+            },
+        )
+
+    @app.post("/api/zones/{zone}/commands")
+    async def send_command(zone: str, request: Request) -> JSONResponse:
+        try:
+            zone_id = validate_zone_id(zone)
+            raw_body = await request.body()
+            action, client_cmd_id, params, ttl_seconds = validate_command_request(
+                raw_body,
+                default_ttl_seconds=cfg.cmd_default_ttl_seconds,
+            )
+        except ValidationError as exc:
+            return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+        try:
+            device_id = await asyncio.to_thread(db.resolve_device_id, zone_id)
+        except (psycopg.Error, PoolTimeout):
+            return JSONResponse(status_code=503, content={"detail": "database unavailable"})
+        if device_id is None:
+            return JSONResponse(status_code=404, content={"detail": f"unknown zone: {zone_id}"})
+
+        if client_cmd_id is None and not ingestor.health_snapshot()["mqtt_connected"]:
+            return JSONResponse(status_code=503, content={"detail": "mqtt broker unavailable"})
+
+        command_id = client_cmd_id or str(uuid4())
+        issued_at = datetime.now(timezone.utc)
+        expires_at = issued_at + timedelta(seconds=ttl_seconds)
+
+        try:
+            record, created = await asyncio.to_thread(
+                db.create_command,
+                command_id,
+                device_id,
+                zone_id,
+                action,
+                params,
+                issued_at,
+                expires_at,
+            )
+        except (psycopg.Error, PoolTimeout):
+            return JSONResponse(status_code=503, content={"detail": "database unavailable"})
+
+        if not created:
+            return JSONResponse(status_code=200, content={**record, "duplicate": True})
+
+        mqtt_payload = {
+            "schema_version": 1,
+            "command_id": command_id,
+            "device_id": device_id,
+            "zone": zone_id,
+            "action": action,
+            "params": params,
+            "issued_at": issued_at.isoformat(),
+            "expires_at": expires_at.isoformat(),
+            "source": "api",
+        }
+        published = ingestor.publish_command(device_id, mqtt_payload)
+        if not published:
+            failed = await asyncio.to_thread(db.mark_command_failed, command_id, "mqtt_unavailable")
+            body = failed or {**record, "status": "failed", "reason": "mqtt_unavailable"}
+            ws_hub.publish({"type": "command", "data": body}, zone=zone_id)
+            return JSONResponse(status_code=503, content=body)
+
+        ws_hub.publish({"type": "command", "data": record}, zone=zone_id)
+        return JSONResponse(status_code=202, content={**record, "duplicate": False})
+
+    @app.get("/api/zones/{zone}/commands")
+    def list_commands(
+        zone: str,
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> JSONResponse:
+        try:
+            zone_id = validate_zone_id(zone)
+        except ValidationError as exc:
+            return JSONResponse(status_code=422, content={"detail": str(exc)})
+        try:
+            items = db.fetch_commands(zone=zone_id, limit=limit)
+        except (psycopg.Error, PoolTimeout):
+            return JSONResponse(status_code=503, content={"detail": "database unavailable"})
+        return JSONResponse(
+            status_code=200,
+            content={"source": "simulated", "zone": zone_id, "count": len(items), "items": items},
+        )
+
+    @app.get("/api/zones/{zone}/commands/{command_id}")
+    def get_command(zone: str, command_id: str) -> JSONResponse:
+        try:
+            zone_id = validate_zone_id(zone)
+            cmd_uuid = parse_uuid(command_id, "command_id")
+        except ValidationError as exc:
+            return JSONResponse(status_code=422, content={"detail": str(exc)})
+        try:
+            record = db.fetch_command(zone_id, cmd_uuid)
+        except (psycopg.Error, PoolTimeout):
+            return JSONResponse(status_code=503, content={"detail": "database unavailable"})
+        if record is None:
+            return JSONResponse(status_code=404, content={"detail": "command not found"})
+        return JSONResponse(status_code=200, content=record)
+
+    @app.websocket("/ws")
+    async def ws_stream(
+        websocket: WebSocket,
+        zone: str | None = Query(default=None),
+        since_telemetry_id: int | None = Query(default=None, ge=0),
+        since_alert_id: int | None = Query(default=None, ge=0),
+    ) -> None:
+        zone_filter: str | None = None
+        if zone is not None:
+            try:
+                zone_filter = validate_zone_id(zone)
+            except ValidationError:
+                await websocket.close(code=1008, reason="invalid zone")
+                return
+
+        await websocket.accept()
+        client = ws_hub.register(websocket, zone=zone_filter)
+        try:
+            try:
+                zones_data = await asyncio.to_thread(db.fetch_zones)
+                if zone_filter is not None:
+                    zones_data = [z for z in zones_data if z["zone"] == zone_filter]
+                latest_t_id, latest_a_id = await asyncio.to_thread(db.fetch_latest_ids)
+                db_ok = True
+            except (psycopg.Error, PoolTimeout):
+                zones_data = []
+                latest_t_id, latest_a_id = 0, 0
+                db_ok = False
+
+            snap = ingestor.health_snapshot()
+            await websocket.send_json({
+                "type": "snapshot",
+                "data": {
+                    "source": "simulated",
+                    "server_time": datetime.now(timezone.utc).isoformat(),
+                    "db_connected": db_ok,
+                    "mqtt_connected": snap["mqtt_connected"],
+                    "stale_after_seconds": cfg.stale_after_seconds,
+                    "latest_telemetry_id": latest_t_id,
+                    "latest_alert_id": latest_a_id,
+                    "zones": zones_data,
+                },
+            })
+
+            if db_ok and since_telemetry_id is not None:
+                replay_t = await asyncio.to_thread(db.fetch_telemetry_since, since_telemetry_id, zone_filter, 200)
+                for row in replay_t:
+                    await websocket.send_json({"type": "telemetry", "id": row["id"], "replayed": True, "data": row})
+            if db_ok and since_alert_id is not None:
+                replay_a = await asyncio.to_thread(db.fetch_alerts_since, since_alert_id, zone_filter, 200)
+                for row in replay_a:
+                    await websocket.send_json({"type": "alert", "id": row["id"], "replayed": True, "data": row})
+
+            while True:
+                try:
+                    msg = await asyncio.wait_for(client.queue.get(), timeout=10.0)
+                except asyncio.TimeoutError:
+                    await websocket.send_json({
+                        "type": "heartbeat",
+                        "data": {
+                            "source": "simulated",
+                            "mqtt_connected": ingestor.health_snapshot()["mqtt_connected"],
+                            "server_time": datetime.now(timezone.utc).isoformat(),
+                        },
+                    })
+                    continue
+                if msg is None:
+                    await websocket.close(code=1013, reason="slow consumer")
+                    break
+                await websocket.send_json(msg)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            ws_hub.unregister(client)
 
     return app
 
