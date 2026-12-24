@@ -102,7 +102,8 @@ export function useNurseryStore() {
   const latestTelemetryIdRef = useRef(0);
   const latestAlertIdRef = useRef(0);
   const feedbackSeqRef = useRef(0);
-  const pollTimersRef = useRef<Set<number>>(new Set());
+  const pollTimersRef = useRef(new Map<string, number>());
+  const completedRef = useRef(new Set<string>());
   const mountedRef = useRef(true);
 
   const setBanner = useCallback(
@@ -113,6 +114,33 @@ export function useNurseryStore() {
     },
     [],
   );
+
+  // Acknowledgements and fallback GETs can race each other and the original
+  // HTTP 202. Keep completion separate from visible (dismissible) feedback.
+  const reportCompletion = useCallback((cmd: CommandRecord) => {
+    if (cmd.status === "pending") return;
+    const id = cmd.command_id;
+    const completed = completedRef.current;
+    if (completed.has(id)) return;
+    completed.add(id);
+    if (completed.size > MAX_COMMANDS) {
+      const oldest = completed.values().next();
+      if (!oldest.done) completed.delete(oldest.value);
+    }
+    const timer = pollTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      pollTimersRef.current.delete(id);
+    }
+
+    if (cmd.status === "applied") {
+      setBanner(cmd.zone, cmd.action, "success", `Applied on ${cmd.zone}: ${cmd.reason ?? cmd.action}`);
+    } else if (cmd.status === "rejected") {
+      setBanner(cmd.zone, cmd.action, "warning", `Rejected on ${cmd.zone}: ${cmd.reason ?? "rejected"}`);
+    } else if (cmd.status === "expired" || cmd.status === "failed") {
+      setBanner(cmd.zone, cmd.action, "error", `${cmd.status.toUpperCase()} on ${cmd.zone}: ${cmd.reason ?? cmd.action}`);
+    }
+  }, [setBanner]);
 
   const applyZoneSnapshotList = useCallback((list: ZoneSnapshot[]) => {
     setZones((prev) => {
@@ -351,13 +379,7 @@ export function useNurseryStore() {
         const cmd = env.data as unknown as CommandRecord;
         if (!cmd || typeof cmd.command_id !== "string") return;
         setCommands((prev) => mergeCommands(prev, [cmd]));
-        if (cmd.status === "applied") {
-          setBanner(cmd.zone, cmd.action, "success", `Applied on ${cmd.zone}: ${cmd.reason ?? cmd.action}`);
-        } else if (cmd.status === "rejected") {
-          setBanner(cmd.zone, cmd.action, "warning", `Rejected on ${cmd.zone}: ${cmd.reason ?? "rejected"}`);
-        } else if (cmd.status === "expired" || cmd.status === "failed") {
-          setBanner(cmd.zone, cmd.action, "error", `${cmd.status.toUpperCase()} on ${cmd.zone}: ${cmd.reason ?? cmd.action}`);
-        }
+        reportCompletion(cmd);
         setLastSyncedAt(nowIso);
         return;
       }
@@ -463,13 +485,13 @@ export function useNurseryStore() {
         ws.close();
       }
     };
-  }, [applyZoneSnapshotList, hydrateAll, setBanner, connectionKey]);
+  }, [applyZoneSnapshotList, hydrateAll, reportCompletion, connectionKey]);
 
   const pollCommandFallback = useCallback(
     (zone: string, commandId: string, triesLeft: number) => {
-      if (!mountedRef.current || triesLeft <= 0) return;
+      if (!mountedRef.current || triesLeft <= 0 || completedRef.current.has(commandId)) return;
       const timer = window.setTimeout(async () => {
-        pollTimersRef.current.delete(timer);
+        pollTimersRef.current.delete(commandId);
         if (!mountedRef.current) return;
         try {
           const rec = await getCommand(zone, commandId);
@@ -477,20 +499,16 @@ export function useNurseryStore() {
           setCommands((prev) => mergeCommands(prev, [rec]));
           if (rec.status === "pending") {
             pollCommandFallback(zone, commandId, triesLeft - 1);
-          } else if (rec.status === "applied") {
-            setBanner(zone, rec.action, "success", `Applied on ${zone}: ${rec.reason ?? rec.action}`);
-          } else if (rec.status === "rejected") {
-            setBanner(zone, rec.action, "warning", `Rejected on ${zone}: ${rec.reason ?? "rejected"}`);
           } else {
-            setBanner(zone, rec.action, "error", `${rec.status.toUpperCase()} on ${zone}: ${rec.reason ?? rec.action}`);
+            reportCompletion(rec);
           }
         } catch {
           pollCommandFallback(zone, commandId, triesLeft - 1);
         }
       }, 1200);
-      pollTimersRef.current.add(timer);
+      pollTimersRef.current.set(commandId, timer);
     },
-    [setBanner],
+    [reportCompletion],
   );
 
   const sendCommand = useCallback(
@@ -504,7 +522,7 @@ export function useNurseryStore() {
         setCommands((prev) => mergeCommands(prev, [rec]));
         if (rec.duplicate) {
           setBanner(zone, body.action, "warning", `Duplicate command ignored (${rec.status})`);
-        } else if (rec.status === "pending") {
+        } else if (rec.status === "pending" && !completedRef.current.has(rec.command_id)) {
           setBanner(zone, body.action, "pending", `Pending device ack for ${body.action} on ${zone}…`);
           pollCommandFallback(zone, rec.command_id, Math.ceil((body.ttl_seconds ?? 60) / 1.2) + 3);
         }

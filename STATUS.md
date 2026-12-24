@@ -16,3 +16,8 @@ Simulation Lab adds sensor overrides and duplicate-command testing. See API.md f
 - Run `.\qa\verify-release.ps1` on Windows with Docker Desktop and Node 22+. Existing installations can use `.\qa\run-qa.ps1 -Suite quick`.
 - Phase 5B performance numbers are historical. Reproduce separately using `.\bench\run-bench.ps1 -Prefix opt-`.
 - Local demo scope excludes public deployment, real hardware validation, broker TLS/ACLs and distributed workers.
+
+## PR #8 · Command feedback
+- Reproduced dismissed messages reappearing when HTTP or WebSocket results arrived late. Both new regression cases failed before the fix.
+- Deduplicate completion by command ID, ignore late pending responses and cancel redundant polling. The original dismissal assertion is unchanged.
+- Local Linux Chromium passed 17/17 quick checks, 9/9 repeated automation checks and 6/6 targeted checks using native services. Windows Docker and hosted CI verification remain pending.

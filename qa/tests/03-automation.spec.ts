@@ -188,4 +188,74 @@ test.describe("A.3 Automation", () => {
       await restoreZone("orchid");
     }
   });
+
+  test("@quick dismissed completion stays hidden when the pending POST arrives late", async ({ page }) => {
+    // Let the real MQTT acknowledgement reach the UI before releasing the HTTP 202.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/zones/mint/commands", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const response = await route.fetch();
+      await gate;
+      await route.fulfill({ response });
+    });
+    try {
+      await openApp(page, "automation");
+      await waitForLiveWs(page);
+      await page.getByRole("tab", { name: /Mint/i }).click();
+      const off = page.getByRole("button", { name: "Pump off", exact: true });
+      await off.click();
+      await expect(page.getByRole("status").filter({ hasText: /Applied on mint: mode_off/i })).toBeVisible();
+      const dismiss = page.getByRole("button", { name: "Dismiss status message" });
+      await dismiss.click();
+      await expect(dismiss).toBeHidden();
+      release();
+      // The button returns from "Pending…" only after the POST handler finishes.
+      await expect(off).toBeEnabled();
+      await expect(dismiss).toBeHidden({ timeout: 2000 });
+      await page.getByRole("button", { name: "Auto mode" }).click();
+      await expect(page.getByRole("status").filter({ hasText: /Applied on mint: mode_auto/i })).toBeVisible();
+    } finally {
+      release();
+      await restoreZone("mint");
+    }
+  });
+
+  test("@quick fallback still reports success and a late socket result cannot revive it", async ({ page }) => {
+    let releaseAck: (() => void) | undefined;
+    await page.routeWebSocket(/\/ws(?:\?|$)/, socket => {
+      const server = socket.connectToServer();
+      server.onMessage(message => {
+        const event = JSON.parse(String(message));
+        if (event.type === "command" && event.data.zone === "mint" &&
+            event.data.action === "off" && event.data.status === "applied") {
+          releaseAck = () => {
+            socket.send(message);
+            // The following frame confirms the browser processed the buffered ack.
+            socket.send(JSON.stringify({ type: "status", data: { mqtt_connected: false } }));
+          };
+        } else {
+          socket.send(message);
+        }
+      });
+    });
+    try {
+      await openApp(page, "automation");
+      await waitForLiveWs(page);
+      await page.getByRole("tab", { name: /Mint/i }).click();
+      const polled = page.waitForResponse(r => r.url().includes("/mint/commands/") && r.ok());
+      await page.getByRole("button", { name: "Pump off", exact: true }).click();
+      await polled;
+      await expect(page.getByRole("status").filter({ hasText: /Applied on mint: mode_off/i })).toBeVisible();
+      const dismiss = page.getByRole("button", { name: "Dismiss status message" });
+      await dismiss.click();
+      await expect(dismiss).toBeHidden();
+      await expect.poll(() => Boolean(releaseAck)).toBe(true);
+      releaseAck!();
+      await expect(page.getByText(/MQTT broker disconnected/)).toBeVisible();
+      await expect(dismiss).toBeHidden({ timeout: 2000 });
+    } finally {
+      await restoreZone("mint");
+    }
+  });
 });
