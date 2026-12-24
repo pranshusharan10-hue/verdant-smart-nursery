@@ -351,23 +351,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 for row in replay_a:
                     await websocket.send_json({"type": "alert", "id": row["id"], "replayed": True, "data": row})
 
-            while True:
-                try:
-                    msg = await asyncio.wait_for(client.queue.get(), timeout=10.0)
-                except asyncio.TimeoutError:
-                    await websocket.send_json({
-                        "type": "heartbeat",
-                        "data": {
-                            "source": "simulated",
-                            "mqtt_connected": ingestor.health_snapshot()["mqtt_connected"],
-                            "server_time": datetime.now(timezone.utc).isoformat(),
-                        },
-                    })
-                    continue
-                if msg is None:
-                    await websocket.close(code=1013, reason="slow consumer")
-                    break
-                await websocket.send_json(msg)
+            queue_task = asyncio.create_task(client.queue.get())
+            recv_task = asyncio.create_task(websocket.receive())
+            try:
+                while True:
+                    done, _pending = await asyncio.wait(
+                        (queue_task, recv_task),
+                        timeout=10.0,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if not done:
+                        await websocket.send_json({
+                            "type": "heartbeat",
+                            "data": {
+                                "source": "simulated",
+                                "mqtt_connected": ingestor.health_snapshot()["mqtt_connected"],
+                                "server_time": datetime.now(timezone.utc).isoformat(),
+                            },
+                        })
+                        continue
+                    if recv_task in done:
+                        frame = recv_task.result()
+                        if frame.get("type") == "websocket.disconnect":
+                            break
+                        recv_task = asyncio.create_task(websocket.receive())
+                    if queue_task in done:
+                        msg = queue_task.result()
+                        if msg is None:
+                            await websocket.close(code=1013, reason="slow consumer")
+                            break
+                        await websocket.send_json(msg)
+                        queue_task = asyncio.create_task(client.queue.get())
+            finally:
+                for task in (queue_task, recv_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(queue_task, recv_task, return_exceptions=True)
         except WebSocketDisconnect:
             pass
         finally:

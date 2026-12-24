@@ -1,9 +1,11 @@
-"""Paho MQTT v2 subscriber/publisher with bounded DB writer, alerts, and WS push."""
+"""Paho MQTT v2 subscriber/publisher with bounded micro-batch DB writer, alerts, and WS push."""
+from collections import deque
 from datetime import datetime, timezone
 import json
 import logging
 import queue
 import threading
+import time
 from uuid import uuid4
 
 import paho.mqtt.client as mqtt
@@ -16,6 +18,7 @@ from db import (
     expire_pending_commands_on_conn,
     insert_alert_on_conn,
     insert_event_on_conn,
+    insert_events_batch_on_conn,
     load_alert_seed_on_conn,
 )
 from validation import (
@@ -39,20 +42,71 @@ class IngestStats:
             "duplicates": 0,
             "rejected": 0,
             "dropped_full": 0,
+            "dropped_full_bench": 0,
+            "dropped_full_normal": 0,
             "db_errors": 0,
+            "batches_committed": 0,
             "acks_received": 0,
             "alerts_recorded": 0,
             "commands_published": 0,
             "commands_expired": 0,
         }
+        self._commit_latencies_ms: deque[float] = deque(maxlen=2000)
 
     def inc(self, key: str, amount: int = 1) -> None:
         with self._lock:
             self._counts[key] += amount
 
+    def record_commit_latencies(self, values: list[float]) -> None:
+        if not values:
+            return
+        with self._lock:
+            self._commit_latencies_ms.extend(values)
+
     def snapshot(self) -> dict[str, int]:
         with self._lock:
             return dict(self._counts)
+
+    def latency_snapshot(self) -> dict[str, float | int | None]:
+        with self._lock:
+            vals = list(self._commit_latencies_ms)
+        if not vals:
+            return {"samples": 0, "p50": None, "p95": None, "p99": None, "max": None}
+        vals.sort()
+        n = len(vals)
+        def pct(p: float) -> float:
+            idx = min(n - 1, max(0, int(round((p / 100.0) * (n - 1)))))
+            return round(vals[idx], 2)
+        return {
+            "samples": n,
+            "p50": pct(50),
+            "p95": pct(95),
+            "p99": pct(99),
+            "max": round(vals[-1], 2),
+        }
+
+
+def _telemetry_out(row_id: int, event: TelemetryEvent, received_at: datetime) -> dict[str, object]:
+    return {
+        "id": row_id,
+        "schema_version": event.schema_version,
+        "device_id": event.device_id,
+        "zone": event.zone,
+        "boot_id": event.boot_id,
+        "seq": event.seq,
+        "source": event.source,
+        "timestamp": event.recorded_at.astimezone(timezone.utc).isoformat(),
+        "received_at": received_at.astimezone(timezone.utc).isoformat(),
+        "temperature_c": event.temperature_c,
+        "humidity_percent": event.humidity_percent,
+        "ldr_raw": event.ldr_raw,
+        "mq135_raw": event.mq135_raw,
+        "pir_state": event.pir_state,
+        "soil_percent": event.soil_percent,
+        "pump_on": event.pump_on,
+        "reason": event.reason,
+        **event.meta,
+    }
 
 
 class TelemetryIngestor:
@@ -164,6 +218,10 @@ class TelemetryIngestor:
             self._queue.put_nowait(("telemetry", event, stamp))
         except queue.Full:
             self._stats.inc("dropped_full")
+            if event.device_id.startswith("bench-"):
+                self._stats.inc("dropped_full_bench")
+            else:
+                self._stats.inc("dropped_full_normal")
             logger.warning("dropped event: bounded queue full (%d)", self._settings.queue_maxsize)
             return "dropped_full"
         return "queued"
@@ -181,6 +239,10 @@ class TelemetryIngestor:
             self._queue.put_nowait(("ack", ack, stamp))
         except queue.Full:
             self._stats.inc("dropped_full")
+            if ack.device_id.startswith("bench-"):
+                self._stats.inc("dropped_full_bench")
+            else:
+                self._stats.inc("dropped_full_normal")
             logger.warning("dropped ack: bounded queue full (%d)", self._settings.queue_maxsize)
             return "dropped_full"
         return "queued"
@@ -194,8 +256,11 @@ class TelemetryIngestor:
         res_ack, _ = client.subscribe(self._settings.mqtt_ack_topic, qos=1)
         if res_tel == mqtt.MQTT_ERR_SUCCESS and res_ack == mqtt.MQTT_ERR_SUCCESS:
             self._mqtt_connected.set()
-            logger.info("mqtt connected and subscribed: %s, %s",
-                        self._settings.mqtt_topic, self._settings.mqtt_ack_topic)
+            logger.info(
+                "mqtt connected and subscribed: %s, %s",
+                self._settings.mqtt_topic,
+                self._settings.mqtt_ack_topic,
+            )
             self._push_status({"mqtt_connected": True})
         else:
             self._mqtt_connected.clear()
@@ -221,6 +286,20 @@ class TelemetryIngestor:
             **extra,
         }
         self._push_ws({"type": "status", "data": body})
+
+    def _snapshot_alert_state(self) -> tuple[dict[tuple[str, str], bool], dict[str, bool], dict[str, tuple[str, datetime]]]:
+        with self._state_lock:
+            return dict(self._active_alerts), dict(self._last_pir), dict(self._last_seen)
+
+    def _restore_alert_state(
+        self,
+        snap: tuple[dict[tuple[str, str], bool], dict[str, bool], dict[str, tuple[str, datetime]]],
+    ) -> None:
+        active, last_pir, last_seen = snap
+        with self._state_lock:
+            self._active_alerts = active
+            self._last_pir = last_pir
+            self._last_seen = last_seen
 
     def _evaluate_alert_transitions(
         self,
@@ -344,26 +423,140 @@ class TelemetryIngestor:
             emitted.append(alert_row)
         return emitted
 
-    def _revert_alert_flags(self, zone: str, emitted: list[dict[str, object]]) -> None:
-        if not emitted:
-            return
-        with self._state_lock:
-            for item in emitted:
-                if item["state"] == "active":
-                    self._active_alerts[(zone, str(item["alert_type"]))] = False
-                elif item["state"] == "cleared":
-                    self._active_alerts[(zone, str(item["alert_type"]))] = True
+    def _collect_batch(self) -> list[tuple[str, object, datetime]]:
+        try:
+            first = self._queue.get(timeout=0.25)
+        except queue.Empty:
+            return []
+        batch: list[tuple[str, object, datetime]] = [first]
+        max_size = self._settings.batch_size
+        if max_size <= 1 or self._stop_event.is_set():
+            while len(batch) < max_size:
+                try:
+                    batch.append(self._queue.get_nowait())
+                except queue.Empty:
+                    break
+            return batch
+
+        deadline = time.monotonic() + (self._settings.batch_max_wait_ms / 1000.0)
+        while len(batch) < max_size:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or self._stop_event.is_set():
+                try:
+                    batch.append(self._queue.get_nowait())
+                    continue
+                except queue.Empty:
+                    break
+            try:
+                batch.append(self._queue.get(timeout=remaining))
+            except queue.Empty:
+                break
+        return batch
+
+    def _flush_batch(
+        self,
+        conn: psycopg.Connection,
+        batch: list[tuple[str, object, datetime]],
+    ) -> None:
+        alert_snap = self._snapshot_alert_state()
+        seen_keys: set[tuple[str, str, int]] = set()
+        unique_telemetry: list[tuple[TelemetryEvent, datetime]] = []
+        intra_dup_count = 0
+        ordered_acks: list[tuple[AckEvent, datetime]] = []
+
+        for kind, item, received_at in batch:
+            if kind == "telemetry":
+                event = item
+                assert isinstance(event, TelemetryEvent)
+                key = (event.device_id, event.boot_id, event.seq)
+                if key in seen_keys:
+                    intra_dup_count += 1
+                else:
+                    seen_keys.add(key)
+                    unique_telemetry.append((event, received_at))
+            else:
+                assert isinstance(item, AckEvent)
+                ordered_acks.append((item, received_at))
+
+        ws_messages: list[tuple[dict[str, object], str]] = []
+        inserted_events: list[tuple[TelemetryEvent, datetime]] = []
+        db_dup_count = 0
+        total_alerts = 0
+
+        try:
+            if len(unique_telemetry) == 1:
+                ev, rcv = unique_telemetry[0]
+                row_id = insert_event_on_conn(conn, ev, rcv, commit=False)
+                if row_id is None:
+                    db_dup_count += 1
+                else:
+                    inserted_events.append((ev, rcv))
+                    alerts = self._evaluate_alert_transitions(conn, ev, rcv)
+                    total_alerts += len(alerts)
+                    ws_messages.append(
+                        ({"type": "telemetry", "id": row_id, "data": _telemetry_out(row_id, ev, rcv)}, ev.zone)
+                    )
+                    for alert_row in alerts:
+                        ws_messages.append(
+                            ({"type": "alert", "id": alert_row["id"], "data": alert_row}, ev.zone)
+                        )
+            elif unique_telemetry:
+                id_map = insert_events_batch_on_conn(conn, unique_telemetry, commit=False)
+                for ev, rcv in unique_telemetry:
+                    key = (ev.device_id, ev.boot_id, ev.seq)
+                    row_id = id_map.get(key)
+                    if row_id is None:
+                        db_dup_count += 1
+                    else:
+                        inserted_events.append((ev, rcv))
+                        alerts = self._evaluate_alert_transitions(conn, ev, rcv)
+                        total_alerts += len(alerts)
+                        ws_messages.append(
+                            ({"type": "telemetry", "id": row_id, "data": _telemetry_out(row_id, ev, rcv)}, ev.zone)
+                        )
+                        for alert_row in alerts:
+                            ws_messages.append(
+                                ({"type": "alert", "id": alert_row["id"], "data": alert_row}, ev.zone)
+                            )
+
+            for ack, rcv in ordered_acks:
+                updated = apply_ack_on_conn(conn, ack, rcv, commit=False)
+                if updated is not None:
+                    ws_messages.append(({"type": "command", "data": updated}, ack.zone))
+
+            conn.commit()
+        except Exception:
+            self._restore_alert_state(alert_snap)
+            raise
+
+        # Post-commit bookkeeping, latency measurement, and WebSocket publication.
+        committed_at = datetime.now(timezone.utc)
+        total_dups = intra_dup_count + db_dup_count
+        if inserted_events:
+            self._stats.inc("inserted", len(inserted_events))
+            latencies = [
+                max(0.0, (committed_at - ev.recorded_at.astimezone(timezone.utc)).total_seconds() * 1000.0)
+                for ev, _ in inserted_events
+            ]
+            self._stats.record_commit_latencies(latencies)
+        if total_dups:
+            self._stats.inc("duplicates", total_dups)
+        if total_alerts:
+            self._stats.inc("alerts_recorded", total_alerts)
+        self._stats.inc("batches_committed")
+
+        for msg, zone in ws_messages:
+            self._push_ws(msg, zone=zone)
 
     def _writer_loop(self) -> None:
         conn: psycopg.Connection | None = None
-        pending: tuple[str, object, datetime] | None = None
+        pending_batch: list[tuple[str, object, datetime]] = []
         backoff = 0.25
         try:
             while True:
-                if pending is None:
-                    try:
-                        pending = self._queue.get(timeout=0.25)
-                    except queue.Empty:
+                if not pending_batch:
+                    pending_batch = self._collect_batch()
+                    if not pending_batch:
                         if self._stop_event.is_set():
                             break
                         continue
@@ -385,77 +578,46 @@ class TelemetryIngestor:
                         backoff = min(backoff * 2, 5.0)
                         continue
 
-                kind, item, received_at = pending
-                emitted_alerts: list[dict[str, object]] = []
                 try:
-                    if kind == "telemetry":
-                        event = item
-                        assert isinstance(event, TelemetryEvent)
-                        row_id = insert_event_on_conn(conn, event, received_at, commit=False)
-                        if row_id is None:
-                            conn.commit()
-                            self._stats.inc("duplicates")
-                        else:
-                            emitted_alerts = self._evaluate_alert_transitions(conn, event, received_at)
-                            conn.commit()
-                            self._stats.inc("inserted")
-                            if emitted_alerts:
-                                self._stats.inc("alerts_recorded", len(emitted_alerts))
-                            payload_out: dict[str, object] = {
-                                "id": row_id,
-                                "schema_version": event.schema_version,
-                                "device_id": event.device_id,
-                                "zone": event.zone,
-                                "boot_id": event.boot_id,
-                                "seq": event.seq,
-                                "source": event.source,
-                                "timestamp": event.recorded_at.astimezone(timezone.utc).isoformat(),
-                                "received_at": received_at.astimezone(timezone.utc).isoformat(),
-                                "temperature_c": event.temperature_c,
-                                "humidity_percent": event.humidity_percent,
-                                "ldr_raw": event.ldr_raw,
-                                "mq135_raw": event.mq135_raw,
-                                "pir_state": event.pir_state,
-                                "soil_percent": event.soil_percent,
-                                "pump_on": event.pump_on,
-                                "reason": event.reason,
-                                **event.meta,
-                            }
-                            self._push_ws(
-                                {"type": "telemetry", "id": row_id, "data": payload_out},
-                                zone=event.zone,
-                            )
-                            for alert_row in emitted_alerts:
-                                self._push_ws(
-                                    {"type": "alert", "id": alert_row["id"], "data": alert_row},
-                                    zone=event.zone,
-                                )
-                    else:
-                        ack = item
-                        assert isinstance(ack, AckEvent)
-                        updated = apply_ack_on_conn(conn, ack, received_at)
-                        if updated is not None:
-                            self._push_ws(
-                                {"type": "command", "data": updated},
-                                zone=ack.zone,
-                            )
+                    self._flush_batch(conn, pending_batch)
                 except (psycopg.DataError, psycopg.IntegrityError) as exc:
-                    if kind == "telemetry" and isinstance(item, TelemetryEvent):
-                        self._revert_alert_flags(item.zone, emitted_alerts)
-                    self._stats.inc("rejected")
-                    logger.warning("db rejected item kind=%s error=%s", kind, exc.__class__.__name__)
+                    logger.warning(
+                        "batch integrity/data error (%d items); isolating individually: %s",
+                        len(pending_batch),
+                        exc.__class__.__name__,
+                    )
                     try:
                         conn.rollback()
                     except psycopg.Error:
                         self._close_quietly(conn)
                         conn = None
-                    pending = None
+                        continue
+                    # Replay each item individually so one bad row never discards valid rows.
+                    remaining = pending_batch
+                    pending_batch = []
+                    for idx, single in enumerate(remaining):
+                        try:
+                            self._flush_batch(conn, [single])
+                        except (psycopg.DataError, psycopg.IntegrityError) as s_exc:
+                            self._stats.inc("rejected")
+                            logger.warning("db rejected item kind=%s error=%s", single[0], s_exc.__class__.__name__)
+                            try:
+                                conn.rollback()
+                            except psycopg.Error:
+                                self._close_quietly(conn)
+                                conn = None
+                                pending_batch = remaining[idx + 1 :]
+                                break
+                        except psycopg.Error:
+                            self._stats.inc("db_errors")
+                            self._close_quietly(conn)
+                            conn = None
+                            pending_batch = remaining[idx:]
+                            break
                     continue
                 except psycopg.Error as exc:
-                    if kind == "telemetry" and isinstance(item, TelemetryEvent):
-                        self._revert_alert_flags(item.zone, emitted_alerts)
                     self._stats.inc("db_errors")
-                    logger.warning("db write failed: %s", exc.__class__.__name__)
+                    logger.warning("db batch write failed: %s", exc.__class__.__name__)
                     self._close_quietly(conn)
                     conn = None
                     if self._stop_event.is_set():
@@ -464,7 +626,7 @@ class TelemetryIngestor:
                     backoff = min(backoff * 2, 5.0)
                     continue
 
-                pending = None
+                pending_batch = []
                 backoff = 0.25
         finally:
             if conn is not None:
@@ -544,6 +706,9 @@ class TelemetryIngestor:
             "ws_clients": self._ws_hub.client_count() if self._ws_hub is not None else 0,
             "queue_depth": self._queue.qsize(),
             "queue_maxsize": self._settings.queue_maxsize,
+            "batch_size": self._settings.batch_size,
+            "batch_max_wait_ms": self._settings.batch_max_wait_ms,
             "stale_after_seconds": self._settings.stale_after_seconds,
             "counters": self._stats.snapshot(),
+            "commit_latency_ms": self._stats.latency_snapshot(),
         }

@@ -223,8 +223,19 @@ def run_load_tier(devices: int, duration_s: float, connections: int, *, label: s
 
     deltas = {
         k: int(c_after.get(k, 0)) - int(c_before.get(k, 0))
-        for k in ("received", "inserted", "duplicates", "rejected", "dropped_full", "db_errors")
+        for k in (
+            "received",
+            "inserted",
+            "duplicates",
+            "rejected",
+            "dropped_full",
+            "dropped_full_bench",
+            "dropped_full_normal",
+            "db_errors",
+            "batches_committed",
+        )
     }
+    post_commit_lat = h_after.get("commit_latency_ms")
 
     peak_cpu = {}
     peak_mem = {}
@@ -283,6 +294,14 @@ def run_load_tier(devices: int, duration_s: float, connections: int, *, label: s
             "p99": dbm.get("e2e_p99"),
             "max": dbm.get("e2e_max"),
         },
+        "post_commit_latency_ms": post_commit_lat,
+        "reconciliation": {
+            "missing_bench_messages": missing,
+            "dropped_full_bench": deltas.get("dropped_full_bench", 0),
+            "dropped_full_normal": deltas.get("dropped_full_normal", 0),
+            "dropped_full_global": deltas.get("dropped_full", 0),
+            "unexplained_bench_loss": missing - deltas.get("dropped_full_bench", 0),
+        },
         "peak_cpu_pct": peak_cpu,
         "peak_mem_mib": peak_mem,
         "max_total_mem_mib": round(max_total_mem, 2),
@@ -323,7 +342,8 @@ def run_tiers() -> dict[str, object]:
         "tiers": results,
     }
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    (ARTIFACTS / "tiers.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
+    prefix = os.getenv("BENCH_PREFIX", "")
+    (ARTIFACTS / f"{prefix}tiers.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
     return out
 
 
@@ -425,7 +445,8 @@ def run_dashboard() -> dict[str, object]:
         "recovery_api": recovery_api,
     }
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    (ARTIFACTS / "dashboard.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
+    prefix = os.getenv("BENCH_PREFIX", "")
+    (ARTIFACTS / f"{prefix}dashboard.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
     return out
 
 
@@ -457,7 +478,8 @@ def run_soak(devices: int, duration_s: float) -> dict[str, object]:
             "midpoint_mem_mib": samples[mid]["total_mem_mib"],
         }
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    (ARTIFACTS / "soak.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
+    prefix = os.getenv("BENCH_PREFIX", "")
+    (ARTIFACTS / f"{prefix}soak.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
     return res
 
 
@@ -489,7 +511,7 @@ def main() -> int:
         tiers_res = run_tiers()
         if soak_dev <= 0:
             last_s = tiers_res.get("last_sustainable_tier")
-            soak_dev = min(100, int(last_s)) if last_s else 10
+            soak_dev = int(last_s) if last_s else 10
     if args.mode in ("all", "dashboard"):
         print("[BENCH] Running dashboard concurrency & WS storm tests...")
         run_dashboard()

@@ -167,7 +167,7 @@ class TestIngestor(unittest.TestCase):
         fake_db = MagicMock()
         fake_conn = MagicMock()
         fake_db.connect_writer.return_value = fake_conn
-        ingestor = TelemetryIngestor(Settings(queue_maxsize=4), fake_db)
+        ingestor = TelemetryIngestor(Settings(queue_maxsize=4, batch_size=1), fake_db)
         ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=1)))
         ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=1)))
 
@@ -188,6 +188,121 @@ class TestIngestor(unittest.TestCase):
         self.assertEqual(counters["inserted"], 1)
         self.assertEqual(counters["duplicates"], 1)
         fake_conn.close.assert_called_once()
+
+    def test_batch_dedupe_and_post_commit_ws_order(self):
+        import psycopg
+        fake_db = MagicMock()
+        fake_conn = MagicMock()
+        fake_ws = MagicMock()
+        events_log = []
+        fake_conn.commit.side_effect = lambda: events_log.append("commit")
+        fake_ws.publish.side_effect = lambda msg, zone=None: events_log.append(("ws", msg["type"], msg["id"]))
+
+        ingestor = TelemetryIngestor(Settings(queue_maxsize=16, batch_size=4, batch_max_wait_ms=10), fake_db, ws_hub=fake_ws)
+        # Intra-batch duplicate for seq=1 plus distinct seq=2 and cross-batch duplicate seq=3
+        ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=1)))
+        ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=1)))
+        ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=2)))
+        ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=3)))
+        batch = ingestor._collect_batch()
+        self.assertEqual(len(batch), 4)
+
+        boot_id = "1313d73b-b921-40bf-b400-8b74e753f431"
+        with patch(
+            "ingest.insert_events_batch_on_conn",
+            return_value={
+                ("sim-tomato", boot_id, 1): 101,
+                ("sim-tomato", boot_id, 2): 102,
+                # seq=3 omitted -> DB duplicate
+            },
+        ):
+            ingestor._flush_batch(fake_conn, batch)
+
+        self.assertEqual(events_log[0], "commit")
+        self.assertEqual(events_log[1:], [("ws", "telemetry", 101), ("ws", "telemetry", 102)])
+        counters = ingestor.health_snapshot()["counters"]
+        self.assertEqual(counters["inserted"], 2)
+        self.assertEqual(counters["duplicates"], 2)  # 1 intra-batch + 1 DB duplicate
+        self.assertEqual(counters["batches_committed"], 1)
+
+        # Rollback on failure must NOT publish WS or increment inserted
+        events_log.clear()
+        fake_conn.commit.side_effect = psycopg.OperationalError("lost conn")
+        with (
+            patch("ingest.insert_events_batch_on_conn", return_value={("sim-tomato", boot_id, 4): 104}),
+            self.assertRaises(psycopg.OperationalError),
+        ):
+            ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=4)))
+            ingestor._flush_batch(fake_conn, ingestor._collect_batch())
+        self.assertEqual(events_log, [])
+        self.assertEqual(ingestor.health_snapshot()["counters"]["inserted"], 2)
+
+    def test_batch_bad_row_isolation_and_shutdown_flush(self):
+        import psycopg
+        fake_db = MagicMock()
+        fake_conn = MagicMock()
+        fake_ws = MagicMock()
+        fake_db.connect_writer.return_value = fake_conn
+
+        ingestor = TelemetryIngestor(Settings(queue_maxsize=16, batch_size=50, batch_max_wait_ms=200), fake_db, ws_hub=fake_ws)
+        # 3 items: seq=1 valid, seq=2 raises DataError, seq=3 valid
+        ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=1)))
+        ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=2)))
+        ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=3)))
+        # Signal stop before writer starts -> must flush all 3 immediately without waiting 200ms
+        ingestor._stop_event.set()
+
+        def single_insert(_conn, event, _rcv, **_kwargs):
+            if event.seq == 2:
+                raise psycopg.DataError("bad row")
+            return 200 + event.seq
+
+        with (
+            patch("ingest.load_alert_seed_on_conn", return_value=({}, {})),
+            patch("ingest.insert_events_batch_on_conn", side_effect=psycopg.DataError("batch failed")),
+            patch("ingest.insert_event_on_conn", side_effect=single_insert),
+        ):
+            # Override early break on stop_event when conn is None by running directly on connected state:
+            ingestor._stop_event.clear()
+            batch = ingestor._collect_batch()
+            ingestor._stop_event.set()
+            ingestor._queue.put_nowait(batch[0])
+            ingestor._queue.put_nowait(batch[1])
+            ingestor._queue.put_nowait(batch[2])
+            ingestor._stop_event.clear()
+            # Trigger graceful stop after both valid rows commit
+            commits = [0]
+            def commit_then_stop():
+                commits[0] += 1
+                if commits[0] >= 2:
+                    ingestor._stop_event.set()
+            fake_conn.commit.side_effect = commit_then_stop
+            ingestor._writer_loop()
+
+        counters = ingestor.health_snapshot()["counters"]
+        self.assertEqual(counters["inserted"], 2)
+        self.assertEqual(counters["rejected"], 1)
+        self.assertEqual(fake_ws.publish.call_count, 2)
+
+    def test_partial_batch_low_traffic_and_dropped_bench_counters(self):
+        ingestor = TelemetryIngestor(Settings(queue_maxsize=2, batch_size=50, batch_max_wait_ms=15), MagicMock())
+        ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=1)))
+        t0 = __import__("time").monotonic()
+        batch = ingestor._collect_batch()
+        elapsed_ms = (__import__("time").monotonic() - t0) * 1000.0
+        self.assertEqual(len(batch), 1)
+        self.assertLess(elapsed_ms, 120.0)
+
+        bench_topic = "nursery/v1/bench-0001/telemetry"
+        bench_row = sample_payload(device_id="bench-0001", zone="bench-load", seq=1)
+        self.assertEqual(ingestor.handle_raw_message(bench_topic, encode(bench_row)), "queued")
+        self.assertEqual(ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=2))), "queued")
+        self.assertEqual(ingestor.handle_raw_message(bench_topic, encode(sample_payload(device_id="bench-0001", zone="bench-load", seq=2))), "dropped_full")
+        self.assertEqual(ingestor.handle_raw_message(TOPIC, encode(sample_payload(seq=3))), "dropped_full")
+        counters = ingestor.health_snapshot()["counters"]
+        self.assertEqual(counters["dropped_full"], 2)
+        self.assertEqual(counters["dropped_full_bench"], 1)
+        self.assertEqual(counters["dropped_full_normal"], 1)
 
     def test_app_routes_registered(self):
         app = create_app(Settings())

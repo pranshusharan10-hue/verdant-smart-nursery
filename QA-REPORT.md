@@ -160,3 +160,22 @@ Full benchmark tables, methodology, environment, and proposed optimizations are 
 - API unit tests: **`14/14 PASS`** (includes `test_irrigation_comparison_deterministic` and `/api/analytics/irrigation` route check)
 - Frontend `tsc --noEmit && vite build` & QA `tsc --noEmit`: **PASS**
 - Playwright isolated suite (`verdant-qa`): **`25/25 PASS`** (`4.4m`; includes new Irrigation Comparison controls + validation test; **`46/46` UI controls covered**)
+
+---
+
+## Phase 5B — Micro-Batching Correctness & Regression Results (`2026-12-24`)
+
+Full before/after tables, reconciliation, and soak measurements are appended in `BENCHMARK.md` §6 (baseline `bench/artifacts/*.json` preserved; optimized runs in `bench/artifacts/opt-*.json`). Isolated stacks `verdant-bench` and `verdant-qa` tore down cleanly; the live `smart-nursery` stack remained untouched.
+
+### Summary Verification
+- **1,000-device lossless target met (iteration 1)**: `30,000/30,000` committed (`0` loss, `0` dupes, `0` DB errors, `dropped_full_bench=0`, `dropped_full_normal=0`, `maxQ=10`, `e2e p95=112.43 ms`, `post_commit p95=89.33 ms`).
+- **10-minute soak (`1,000` dev, `600s`)**: `300,000/300,000` committed, `0` drops/dupes/errors, `maxQ=6`, `e2e p95=39.40 ms`, `post_commit p95=36.95 ms`, `db_conns` flat (`11→11`), `api` RAM `56.1→58.9 MiB`, `db` RAM `112.4→284.5 MiB` (buffering `46.4→308.1 MiB` DB growth).
+- **`QA-A-005` fixed**: Concurrent `websocket.receive()` wait inside `/ws` cleared `50` rapid reconnect sessions immediately (`ws_clients_after`: `+0s..+10s: 0`, improved from `+0s: 50`; `persistent_leak_detected=false`).
+- **Batch correctness unit tests added (`api/test_api.py`)**: `test_batch_dedupe_and_post_commit_ws_order`, `test_batch_bad_row_isolation_and_shutdown_flush`, `test_partial_batch_low_traffic_and_dropped_bench_counters`.
+
+### Regression Suite (`.\qa\run-qa.ps1`)
+- Simulator unit tests: **`14/14 PASS`** (`0.616s`)
+- API unit tests: **`17/17 PASS`** (`1.051s`)
+- Frontend `tsc --noEmit && vite build` (`11.78s`) & QA `tsc --noEmit`: **PASS**
+- Playwright isolated suite (`verdant-qa`): **`25/25 PASS`** (`4.3m`; **`46/46` existing UI controls covered**)
+- Remaining non-blocking notes: unbounded DB growth at `1,000` dev (`~300 MiB / 10 min`), single Uvicorn worker HTTP ceiling (`~40–46 RPS`), and live `smart-nursery` stack awaiting owner rebuild.

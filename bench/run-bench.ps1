@@ -3,6 +3,7 @@ param(
   [string]$Mode = "all",
   [int]$SoakSeconds = 600,
   [int]$SoakDevices = 0,
+  [string]$Prefix = "",
   [string]$Project = "verdant-bench",
   [switch]$KeepStack,
   [switch]$SkipBuild
@@ -59,6 +60,7 @@ try {
   $env:BENCH_COMPOSE_FILE = $ComposeFile
   $env:BENCH_API_URL = "http://127.0.0.1:$ApiPort"
   $env:BENCH_WEB_URL = "http://127.0.0.1:$WebPort"
+  $env:BENCH_PREFIX = $Prefix
 
   python (Join-Path $BenchDir "orchestrate.py") --mode $Mode --soak-seconds $SoakSeconds --soak-devices $SoakDevices
   $ExitCode = $LASTEXITCODE
