@@ -17,6 +17,18 @@ def _float_env(name: str, default: float, minimum: float) -> float:
     return value
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    norm = raw.strip().lower()
+    if norm in ("1", "true", "yes", "on"):
+        return True
+    if norm in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be a boolean (true/false)")
+
+
 @dataclass(frozen=True)
 class Settings:
     mqtt_host: str = "broker"
@@ -36,6 +48,12 @@ class Settings:
     max_payload_bytes: int = 16384
     stale_after_seconds: float = 6.0
     cmd_default_ttl_seconds: int = 10
+    retention_enabled: bool = False
+    retention_dry_run: bool = True
+    retention_max_age_days: int = 30
+    retention_batch_size: int = 1000
+    retention_max_batches_per_run: int = 10
+    retention_interval_seconds: int = 3600
     known_zones: tuple[str, ...] = ("tomato", "aloe", "mint", "orchid")
 
     @classmethod
@@ -46,6 +64,15 @@ class Settings:
         batch_wait = _int_env("INGEST_BATCH_MAX_WAIT_MS", 20, 0)
         if batch_wait > 500:
             raise ValueError("INGEST_BATCH_MAX_WAIT_MS must be <= 500")
+        retention_days = _int_env("RETENTION_MAX_AGE_DAYS", 30, 1)
+        if retention_days > 3650:
+            raise ValueError("RETENTION_MAX_AGE_DAYS must be <= 3650")
+        retention_batch = _int_env("RETENTION_BATCH_SIZE", 1000, 1)
+        if retention_batch > 50000:
+            raise ValueError("RETENTION_BATCH_SIZE must be <= 50000")
+        retention_max_batches = _int_env("RETENTION_MAX_BATCHES_PER_RUN", 10, 1)
+        if retention_max_batches > 1000:
+            raise ValueError("RETENTION_MAX_BATCHES_PER_RUN must be <= 1000")
         return cls(
             mqtt_host=os.getenv("MQTT_HOST", "broker"),
             mqtt_port=_int_env("MQTT_PORT", 1883, 1),
@@ -64,6 +91,12 @@ class Settings:
             max_payload_bytes=_int_env("MAX_PAYLOAD_BYTES", 16384, 256),
             stale_after_seconds=_float_env("STALE_AFTER_SECONDS", 6.0, 1.0),
             cmd_default_ttl_seconds=_int_env("CMD_DEFAULT_TTL_SECONDS", 10, 1),
+            retention_enabled=_bool_env("RETENTION_ENABLED", False),
+            retention_dry_run=_bool_env("RETENTION_DRY_RUN", True),
+            retention_max_age_days=retention_days,
+            retention_batch_size=retention_batch,
+            retention_max_batches_per_run=retention_max_batches,
+            retention_interval_seconds=_int_env("RETENTION_INTERVAL_SECONDS", 3600, 60),
         )
 
     def db_kwargs(self) -> dict[str, object]:

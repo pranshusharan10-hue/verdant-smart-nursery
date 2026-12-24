@@ -34,13 +34,29 @@ export default defineConfig({
     video: "off",
     actionTimeout: 12_000,
     navigationTimeout: 20_000,
-    launchOptions,
   },
   projects: [
     {
       name: "chromium-desktop",
       use: {
         ...devices["Desktop Chrome"],
+        viewport: { width: 1440, height: 900 },
+        launchOptions,
+      },
+    },
+    {
+      name: "firefox-critical",
+      grep: /@quick/,
+      use: {
+        ...devices["Desktop Firefox"],
+        viewport: { width: 1440, height: 900 },
+      },
+    },
+    {
+      name: "webkit-critical",
+      grep: /@quick/,
+      use: {
+        ...devices["Desktop Safari"],
         viewport: { width: 1440, height: 900 },
       },
     },

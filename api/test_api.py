@@ -9,6 +9,7 @@ from config import Settings
 from demo import DemoRunner
 from ingest import TelemetryIngestor
 from main import create_app
+from retention import RetentionPolicy, run_telemetry_retention
 from validation import (
     ValidationError,
     validate_ack,
@@ -429,6 +430,93 @@ class TestIngestor(unittest.TestCase):
         for row in a:
             self.assertEqual(row["threshold"]["simulated_volume_l"], round(row["threshold"]["pump_runtime_ticks"] * 0.25, 2))
             self.assertEqual(row["fixed"]["simulated_volume_l"], round(row["fixed"]["pump_runtime_ticks"] * 0.25, 2))
+
+
+class TestRetention(unittest.TestCase):
+    def test_defaults_off_and_env_validation(self):
+        with patch.dict("os.environ", {}, clear=True):
+            cfg = Settings.from_env()
+        self.assertFalse(cfg.retention_enabled)
+        self.assertTrue(cfg.retention_dry_run)
+        self.assertEqual(cfg.retention_max_age_days, 30)
+        self.assertEqual(cfg.retention_batch_size, 1000)
+        self.assertEqual(cfg.retention_max_batches_per_run, 10)
+        self.assertEqual(cfg.retention_interval_seconds, 3600)
+
+        with patch.dict("os.environ", {"RETENTION_ENABLED": "maybe"}, clear=True):
+            with self.assertRaises(ValueError):
+                Settings.from_env()
+        with patch.dict("os.environ", {"RETENTION_MAX_AGE_DAYS": "0"}, clear=True):
+            with self.assertRaises(ValueError):
+                Settings.from_env()
+        with self.assertRaises(ValueError):
+            RetentionPolicy(max_age_days=3651)
+        with self.assertRaises(ValueError):
+            RetentionPolicy(batch_size=0)
+        with self.assertRaises(ValueError):
+            RetentionPolicy(max_batches_per_run=1001)
+
+    def test_dry_run_never_executes_delete(self):
+        conn = MagicMock()
+        cur = MagicMock()
+        conn.cursor.return_value.__enter__.return_value = cur
+        oldest = datetime(2026, 10, 1, 0, 0, tzinfo=timezone.utc)
+        newest = datetime(2026, 11, 20, 0, 0, tzinfo=timezone.utc)
+        cur.fetchone.return_value = (12, oldest, newest)
+
+        now = datetime(2026, 12, 24, 0, 0, tzinfo=timezone.utc)
+        result = run_telemetry_retention(
+            conn,
+            RetentionPolicy(max_age_days=30, batch_size=5, max_batches_per_run=2, dry_run=True),
+            now=now,
+        )
+        self.assertTrue(result.dry_run)
+        self.assertEqual(result.eligible_before, 12)
+        self.assertEqual(result.deleted_rows, 0)
+        self.assertEqual(result.batches_executed, 0)
+        self.assertEqual(result.remaining_eligible, 12)
+        self.assertFalse(result.capped_by_max_batches)
+        self.assertEqual(cur.execute.call_count, 1)
+        self.assertNotIn("DELETE", cur.execute.call_args[0][0].upper())
+
+    def test_execute_respects_batch_and_max_batches_cap(self):
+        conn = MagicMock()
+        cur = MagicMock()
+        conn.cursor.return_value.__enter__.return_value = cur
+        oldest = datetime(2026, 10, 1, 0, 0, tzinfo=timezone.utc)
+        newest = datetime(2026, 11, 15, 0, 0, tzinfo=timezone.utc)
+        cur.fetchone.side_effect = [(7, oldest, newest), (3,)]
+        cur.rowcount = 2
+
+        now = datetime(2026, 12, 24, 0, 0, tzinfo=timezone.utc)
+        result = run_telemetry_retention(
+            conn,
+            RetentionPolicy(max_age_days=30, batch_size=2, max_batches_per_run=2, dry_run=False),
+            now=now,
+        )
+        self.assertFalse(result.dry_run)
+        self.assertEqual(result.eligible_before, 7)
+        self.assertEqual(result.deleted_rows, 4)
+        self.assertEqual(result.batches_executed, 2)
+        self.assertEqual(result.remaining_eligible, 3)
+        self.assertTrue(result.capped_by_max_batches)
+        self.assertEqual(conn.commit.call_count, 4)  # stats + 2 batches + remaining count
+
+    def test_retention_cli_defaults_to_dry_run(self):
+        from retention import build_arg_parser
+        args = build_arg_parser().parse_args([])
+        self.assertFalse(args.execute)
+        args_exec = build_arg_parser().parse_args(["--execute", "--max-age-days", "7", "--batch-size", "50", "--max-batches", "3"])
+        self.assertTrue(args_exec.execute)
+        self.assertEqual((args_exec.max_age_days, args_exec.batch_size, args_exec.max_batches), (7, 50, 3))
+
+    def test_health_exposes_retention_disabled_by_default(self):
+        ingestor = TelemetryIngestor(Settings(), MagicMock())
+        snap = ingestor.health_snapshot()
+        self.assertFalse(snap["retention"]["enabled"])
+        self.assertTrue(snap["retention"]["dry_run"])
+        self.assertEqual(snap["retention"]["max_age_days"], 30)
+        self.assertIsNone(snap["retention"]["last_run"])
 
 
 if __name__ == "__main__":

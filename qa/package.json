@@ -3,11 +3,15 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "test": "playwright test",
-    "test:quick": "playwright test --grep @quick",
+    "test": "playwright test --project=chromium-desktop",
+    "test:quick": "playwright test --project=chromium-desktop --grep @quick",
+    "test:firefox": "playwright test --project=firefox-critical",
+    "test:webkit": "playwright test --project=webkit-critical",
+    "test:all-browsers": "playwright test",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "1.59.1",
     "@types/node": "^22.15.0",
     "typescript": "^5.8.3"

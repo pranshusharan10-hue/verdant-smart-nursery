@@ -156,3 +156,37 @@ All Phase 5 baseline tables and JSON files (`bench/artifacts/{tiers,dashboard,so
 - **Single-process API**: Uvicorn runs 1 worker (required for in-process MQTT/WS state), capping concurrent HTTP reads around `~40–46 RPS`.
 - **Single-host pooled load**: Benchmarks still used `10` pooled MQTT connections on one WSL2 host (not `1,000` independent TCP/TLS sockets or physical hardware).
 - **Queue tail & `post_commit` sample window**: `post_commit_latency_ms` reflects the last `2,000` committed batches on `/health`, whereas `e2e_latency_ms` covers all `300,000` persisted rows; `1,000`-dev 60s tier saw `e2e p99 = 681.3 ms` (max `951.6 ms`), while the 10-min soak stabilized at `e2e p99 = 81.8 ms`.
+
+---
+
+## 7. Phase 6 — Proxy Latency Recheck, Storage Growth, Retention & Operations (`2026-12-24`)
+
+### 7.1 Web Proxy Latency Recheck (`c=20`, 3 Equivalent Runs)
+Investigated the Phase 5B single-run increase on `web_proxy c=20` (`591.41 ms → 680.42 ms` p95) using three alternating-order runs (`80` requests/target/run = `480` total requests, same 5 read-only endpoints, `0` errors) on a fresh isolated `verdant-qa` stack (`:28000` API / `:25173` Web, ~150 rows).
+
+| Run (Order) | `api_direct` RPS | `api_direct` p50 / p95 / p99 (ms) | `web_proxy` RPS | `web_proxy` p50 / p95 / p99 (ms) |
+| --- | --- | --- | --- | --- |
+| Run 1 (`api → web`) | `74.43` | `249.66 / 331.84 / 377.22` | `43.96` | `389.88 / 713.09 / 744.96` |
+| Run 2 (`web → api`) | `54.38` | `359.91 / 452.31 / 457.65` | `61.42` | `302.05 / 408.63 / 477.32` |
+| Run 3 (`api → web`) | `71.25` | `279.83 / 385.06 / 445.14` | `82.36` | `246.86 / 316.40 / 327.56` |
+| **Summary (median)** | **`71.25`** | **`279.83 / 385.06` (range `331.8–452.3`)** | **`61.42`** | **`302.05 / 408.63` (range `316.4–713.1`)** |
+
+- **Diagnosis**: Not a reproducible proxy regression. Run 1's `713.09 ms` spike affected `/health` (`713.09 ms`) equally with `/api/analytics/irrigation` (`702.50 ms`), pointing to cold Node/Vite proxy connection setup or WSL2 scheduling jitter. In Runs 2 and 3, `web_proxy` beat `api_direct` on p95 (`408.6` vs `452.3 ms`; `316.4` vs `385.1 ms`).
+- **Context note**: Absolute latencies here are lower than Phase 5B's `532–680 ms` because `verdant-qa` had a fresh small table instead of ~55,800 post-tier benchmark rows. No architectural rewrite from `vite preview` to Nginx is warranted for this local demo.
+
+### 7.2 Low-Load Micro-Batching Trade-Off
+`INGEST_BATCH_MAX_WAIT_MS=20` intentionally waits up to `20 ms` to coalesce writes when traffic is light:
+- `10–250` devices (`5–125 msg/s`): `e2e p95` rises from `2.69–2.87 ms` (1-row commit) to `23.85–44.25 ms` — still >5× below the `250 ms` target.
+- `500` devices (`250 msg/s`): `e2e p95` improves `98.11 → 40.45 ms` (`-58.8%`) and `db` CPU drops `73.98% → 19.95%`.
+- `1,000` devices (`500 msg/s`): `e2e p95` improves `4,486.2 → 112.4 ms` (`-97.5%`) and loss drops `44.62% → 0%`.
+- Operators needing `<5 ms` single-device latency can set `INGEST_BATCH_SIZE=1` or `INGEST_BATCH_MAX_WAIT_MS=0` via env vars.
+
+### 7.3 Storage Growth, Retention, Indexes, Backups & Partitioning
+- **Observed growth (measured)**:
+  - `4` live simulator zones (`2 msg/s`, default demo): `~172,800 rows/day` (table + indexes roughly `~180–210 MiB/day` scaled conservatively from the 10-min `1,000`-device soak ratio of `~1,040 bytes/row` incl. indexes, unmeasured directly over 24h).
+  - `100` devices (`50 msg/s`, Phase 5 soak): `35.96 → 63.69 MiB` in `10 min` (`+27.73 MiB` ≈ `~166 MiB/h`, `~3.9 GiB/day`).
+  - `1,000` devices (`500 msg/s`, Phase 5B soak): `46.38 → 308.12 MiB` in `10 min` (`+261.74 MiB` ≈ `~1.53 GiB/h`, `~36.8 GiB/day`, excluding WAL/backups).
+- **Retention (`api/retention.py`)**: Automatic deletion is **OFF by default** (`RETENTION_ENABLED=false`, `RETENTION_DRY_RUN=true`). CLI defaults to `--dry-run` and requires `--execute` for deletion. Deletes run oldest-first (`ORDER BY recorded_at ASC, id ASC LIMIT batch_size`), commit per bounded batch (`RETENTION_BATCH_SIZE=1000`), and cap per invocation (`RETENTION_MAX_BATCHES_PER_RUN=10`) so writers are never starved by a single huge transaction. Note: PostgreSQL `DELETE` marks dead tuples for autovacuum reuse rather than shrinking disk files immediately.
+- **Indexes (9 custom indexes verified via `api/verify_db.py`)**: `telemetry` carries `telemetry_event_unique (device_id, boot_id, seq)` plus `(device_id, recorded_at DESC, id DESC)`, `(zone, recorded_at DESC, id DESC)`, `(recorded_at DESC)`, `(device_id, received_at DESC, id DESC)`, and two partial live-device indexes (`WHERE device_id NOT LIKE 'bench-%'`). On production workloads without `bench-` traffic, drop the redundant duplicate indexes to cut write amplification and storage overhead.
+- **Backup considerations**: For local volumes use `docker compose exec db pg_dump -U nursery -d nursery -Fc > backup.dump` (never delete `nursery_data` before confirming restore). Take a dump before running `--execute` retention with an aggressive cutoff. For multi-day deployments, add WAL archiving / point-in-time recovery (PITR).
+- **Future partitioning**: Beyond tens of millions of rows, convert `telemetry` to native PostgreSQL declarative range partitioning by `recorded_at` (daily or weekly partitions, keeping `recorded_at` in the unique constraint `(device_id, boot_id, seq, recorded_at)` or using TimescaleDB hypertables). Dropping expired partitions becomes an O(1) metadata operation with immediate disk reclamation and zero autovacuum bloat.
