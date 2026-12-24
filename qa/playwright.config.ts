@@ -15,6 +15,7 @@ const launchOptions =
 export default defineConfig({
   testDir: "./tests",
   outputDir: "./artifacts/test-results",
+  captureGitInfo: { commit: false, diff: false },
   fullyParallel: false,
   workers: 1,
   retries: 0,

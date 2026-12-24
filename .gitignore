@@ -11,3 +11,15 @@ coverage/
 *.log
 .DS_Store
 *.dump
+*.sql
+*.sql.gz
+*.bak
+*.pem
+*.key
+*.pfx
+*.p12
+*.sqlite
+*.sqlite3
+*.db
+Thumbs.db
+desktop.ini
