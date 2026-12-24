@@ -59,39 +59,47 @@ export function AutomationPage({
             <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
               <div className="rounded-lg bg-[#F6F4EE] p-3">
                 <dt className="text-[#6C7066]">Watering decision</dt>
-                <dd className="mt-0.5 font-semibold text-[#143322]">{formatPumpReason(latest.reason)}</dd>
-                <p className="mt-1 text-[11px] text-[#6C7066]">
-                  Auto hysteresis turns pump ON ≤ low threshold and OFF ≥ high threshold.
-                </p>
+                <dd className="mt-0.5">
+                  <div className="font-semibold text-[#143322]">{formatPumpReason(latest.reason)}</div>
+                  <p className="mt-1 text-[11px] text-[#6C7066]">
+                    Auto hysteresis turns pump ON ≤ low threshold and OFF ≥ high threshold.
+                  </p>
+                </dd>
               </div>
               <div className="rounded-lg bg-[#F6F4EE] p-3">
                 <dt className="text-[#6C7066]">Timeout safety latch</dt>
-                <dd className="mt-0.5 font-semibold text-[#143322]">
-                  {latest.locked ? "Engaged (explicit reset required)" : "Armed (8 ticks / 16s cap)"}
+                <dd className="mt-0.5">
+                  <div className="font-semibold text-[#143322]">
+                    {latest.locked ? "Engaged (explicit reset required)" : "Armed (8 ticks / 16s cap)"}
+                  </div>
+                  <p className="mt-1 text-[11px] text-[#6C7066]">
+                    Simulated rule only; never a real hardware safety guarantee.
+                  </p>
                 </dd>
-                <p className="mt-1 text-[11px] text-[#6C7066]">
-                  Simulated rule only; never a real hardware safety guarantee.
-                </p>
               </div>
               <div className="rounded-lg bg-[#F6F4EE] p-3">
                 <dt className="text-[#6C7066]">Grow-light controller</dt>
-                <dd className="mt-0.5 font-semibold text-[#143322]">
-                  {formatLightReason(latest.grow_light_reason)}
+                <dd className="mt-0.5">
+                  <div className="font-semibold text-[#143322]">
+                    {formatLightReason(latest.grow_light_reason)}
+                  </div>
+                  <p className="mt-1 text-[11px] text-[#6C7066]">
+                    Daytime schedule 06:00–20:00 simulated; turns ON when LDR &lt; 1800.
+                  </p>
                 </dd>
-                <p className="mt-1 text-[11px] text-[#6C7066]">
-                  Daytime schedule 06:00–20:00 simulated; turns ON when LDR &lt; 1800.
-                </p>
               </div>
               <div className="rounded-lg bg-[#F6F4EE] p-3">
                 <dt className="text-[#6C7066]">Manual override timer</dt>
-                <dd className="mt-0.5 font-semibold text-[#143322] tabular-nums">
-                  {latest.manual_remaining_seconds && latest.manual_remaining_seconds > 0
-                    ? `${latest.manual_remaining_seconds.toFixed(1)}s remaining`
-                    : "Inactive"}
+                <dd className="mt-0.5">
+                  <div className="font-semibold text-[#143322] tabular-nums">
+                    {latest.manual_remaining_seconds && latest.manual_remaining_seconds > 0
+                      ? `${latest.manual_remaining_seconds.toFixed(1)}s remaining`
+                      : "Inactive"}
+                  </div>
+                  <p className="mt-1 text-[11px] text-[#6C7066]">
+                    Bounded 1–16s per command; cannot extend the 16s monotonic cap.
+                  </p>
                 </dd>
-                <p className="mt-1 text-[11px] text-[#6C7066]">
-                  Bounded 1–16s per command; cannot extend the 16s monotonic cap.
-                </p>
               </div>
             </dl>
           </section>

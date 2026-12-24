@@ -1,0 +1,131 @@
+name: Verdant CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verdant-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-and-build:
+    name: Unit Tests, Typecheck & Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: api/requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r api/requirements.txt
+
+      - name: Run simulator unit tests
+        working-directory: simulator
+        run: python -m unittest -v
+
+      - name: Run API unit tests
+        working-directory: api
+        run: python -m unittest -v
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            qa/package-lock.json
+
+      - name: Install, typecheck, and build web frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install and typecheck QA Playwright suite
+        working-directory: qa
+        run: |
+          npm ci
+          npm run typecheck
+
+  compose-e2e-quick:
+    name: Isolated Compose & Chromium Quick Suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: unit-and-build
+    env:
+      QA_PROJECT: verdant-ci
+      QA_ENV_FILE: ${{ github.workspace }}/qa/qa.env
+      QA_COMPOSE_FILE: ${{ github.workspace }}/compose.yaml
+      QA_API_URL: http://127.0.0.1:28000
+      QA_BASE_URL: http://127.0.0.1:25173
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: qa/package-lock.json
+
+      - name: Validate isolated Compose configuration
+        run: |
+          resolved="$(docker compose -p "$QA_PROJECT" --env-file "$QA_ENV_FILE" -f "$QA_COMPOSE_FILE" config)"
+          echo "$resolved" | grep -q "${QA_PROJECT}_nursery_data"
+          ! echo "$resolved" | grep -q "smart-nursery_nursery_data"
+
+      - name: Start isolated Compose stack
+        run: |
+          docker compose -p "$QA_PROJECT" --env-file "$QA_ENV_FILE" -f "$QA_COMPOSE_FILE" up -d --wait --build
+          sleep 10
+
+      - name: Verify DB migrations and retention on disposable databases
+        run: |
+          docker compose -p "$QA_PROJECT" --env-file "$QA_ENV_FILE" -f "$QA_COMPOSE_FILE" exec -T api python verify_db.py
+          docker compose -p "$QA_PROJECT" --env-file "$QA_ENV_FILE" -f "$QA_COMPOSE_FILE" exec -T api python -m retention --dry-run
+
+      - name: Install QA dependencies and Chromium
+        working-directory: qa
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run Playwright Chromium quick regression suite
+        working-directory: qa
+        run: npm run test:quick
+
+      - name: Capture Compose logs on failure
+        if: failure()
+        run: |
+          mkdir -p qa/artifacts
+          docker compose -p "$QA_PROJECT" --env-file "$QA_ENV_FILE" -f "$QA_COMPOSE_FILE" logs --tail=80 api simulator web broker db > qa/artifacts/compose-failure.log 2>&1 || true
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verdant-qa-failure-artifacts
+          path: qa/artifacts/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Tear down isolated Compose stack
+        if: always()
+        run: |
+          docker compose -p "$QA_PROJECT" --env-file "$QA_ENV_FILE" -f "$QA_COMPOSE_FILE" down -v --remove-orphans

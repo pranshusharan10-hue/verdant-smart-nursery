@@ -21,6 +21,7 @@ from db import (
     insert_events_batch_on_conn,
     load_alert_seed_on_conn,
 )
+from retention import RetentionPolicy, run_telemetry_retention
 from validation import (
     AckEvent,
     TelemetryEvent,
@@ -124,6 +125,8 @@ class TelemetryIngestor:
         self._active_alerts: dict[tuple[str, str], bool] = {}
         self._last_pir: dict[str, bool] = {}
         self._last_seen: dict[str, tuple[str, datetime]] = {}
+        self._last_retention_result: dict[str, object] | None = None
+        self._next_retention_at: float = time.monotonic() + settings.retention_interval_seconds
         self._writer_thread: threading.Thread | None = None
         self._monitor_thread: threading.Thread | None = None
         self._client = mqtt.Client(
@@ -680,6 +683,27 @@ class TelemetryIngestor:
                         self._stats.inc("commands_expired", len(expired))
                         for cmd in expired:
                             self._push_ws({"type": "command", "data": cmd}, zone=str(cmd["zone"]))
+
+                    if self._settings.retention_enabled and time.monotonic() >= self._next_retention_at:
+                        policy = RetentionPolicy(
+                            max_age_days=self._settings.retention_max_age_days,
+                            batch_size=self._settings.retention_batch_size,
+                            max_batches_per_run=self._settings.retention_max_batches_per_run,
+                            dry_run=self._settings.retention_dry_run,
+                        )
+                        result = run_telemetry_retention(conn, policy)
+                        with self._state_lock:
+                            self._last_retention_result = result.to_dict()
+                        self._next_retention_at = time.monotonic() + self._settings.retention_interval_seconds
+                        logger.info(
+                            "retention dry_run=%s eligible=%d deleted=%d batches=%d remaining=%d capped=%s",
+                            result.dry_run,
+                            result.eligible_before,
+                            result.deleted_rows,
+                            result.batches_executed,
+                            result.remaining_eligible,
+                            result.capped_by_max_batches,
+                        )
                 except psycopg.Error as exc:
                     logger.warning("monitor db error: %s", exc.__class__.__name__)
                     for zone, _, _, _ in newly_stale:
@@ -699,6 +723,8 @@ class TelemetryIngestor:
             pass
 
     def health_snapshot(self) -> dict[str, object]:
+        with self._state_lock:
+            last_retention = dict(self._last_retention_result) if self._last_retention_result is not None else None
         return {
             "mqtt_connected": self._mqtt_connected.is_set(),
             "writer_alive": bool(self._writer_thread and self._writer_thread.is_alive()),
@@ -709,6 +735,15 @@ class TelemetryIngestor:
             "batch_size": self._settings.batch_size,
             "batch_max_wait_ms": self._settings.batch_max_wait_ms,
             "stale_after_seconds": self._settings.stale_after_seconds,
+            "retention": {
+                "enabled": self._settings.retention_enabled,
+                "dry_run": self._settings.retention_dry_run,
+                "max_age_days": self._settings.retention_max_age_days,
+                "batch_size": self._settings.retention_batch_size,
+                "max_batches_per_run": self._settings.retention_max_batches_per_run,
+                "interval_seconds": self._settings.retention_interval_seconds,
+                "last_run": last_retention,
+            },
             "counters": self._stats.snapshot(),
             "commit_latency_ms": self._stats.latency_snapshot(),
         }

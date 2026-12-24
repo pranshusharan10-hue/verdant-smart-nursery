@@ -179,3 +179,53 @@ Full before/after tables, reconciliation, and soak measurements are appended in 
 - Frontend `tsc --noEmit && vite build` (`11.78s`) & QA `tsc --noEmit`: **PASS**
 - Playwright isolated suite (`verdant-qa`): **`25/25 PASS`** (`4.3m`; **`46/46` existing UI controls covered**)
 - Remaining non-blocking notes: unbounded DB growth at `1,000` dev (`~300 MiB / 10 min`), single Uvicorn worker HTTP ceiling (`~40–46 RPS`), and live `smart-nursery` stack awaiting owner rebuild.
+
+---
+
+## Phase 6 / Section D — Final Local Release Readiness (`2026-12-24`)
+
+All previous Section A, Repair, Phase 4, Phase 5, and Phase 5B records above are preserved intact. All checks executed against a fresh isolated `verdant-qa` stack (`127.0.0.1:28000` / `127.0.0.1:25173`, throwaway `verdant-qa_nursery_data`, torn down cleanly afterward). Live `smart-nursery` stack (`:18000`/`:15173`), `.env`, and `smart-nursery_nursery_data` remained untouched and healthy.
+
+### Environment & Dependencies
+- Host: Windows, Docker Compose v2, Node `v24.15.0`, `@playwright/test@1.59.1`, Chromium `1217`, Firefox `148.0.2`, WebKit `26.4`.
+- New dev dependency: `@axe-core/playwright` in `qa/package.json` + `qa/package-lock.json` (`+2` packages, `0` vulnerabilities). No new production dependencies.
+
+### Commands & Executed Counts
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Simulator unit tests | `docker compose -p verdant-qa ... run --rm --no-deps simulator python -m unittest -v` | **`14/14 PASS`** (`0.615s`) |
+| API & retention unit tests | `docker compose -p verdant-qa ... run --rm --no-deps api python -m unittest -v` | **`22/22 PASS`** (`1.080s`; `17` existing + `5` retention) |
+| DB migrations & bounded retention | `docker compose -p verdant-qa ... exec -T api python verify_db.py` | **`4/4 PASS`** (`fresh_idempotent`, `pre_phase5_upgrade`, `minimal_v1_upgrade`, `retention_bounded_batches`) |
+| Retention CLI dry-run | `docker compose -p verdant-qa ... exec -T api python -m retention --dry-run` | **`PASS`** (`mode: DRY-RUN`, `eligible_before: 0`, `deleted_rows: 0`, `7.52 ms`) |
+| Frontend build & QA type-check | `npm run --prefix web build; npm run --prefix qa typecheck` | **`PASS`** (`13.15s` pre-fix, `11.86s` post-fix) |
+| Proxy `c=20` 3-run recheck | `python scratch/proxy_recheck.py` (alternating order, `480` reqs) | **`0` errors** (`api_direct` p95 median `385.06 ms`; `web_proxy` median `408.63 ms`; details in `BENCHMARK.md` §7.1) |
+| Chromium full suite (pre-a11y fix) | `npm --prefix qa test` (`27` unique scenarios) | `26 PASS / 1 FAIL` (`08-a11y-keyboard` caught 2 real `serious` WCAG defects — fixed below) |
+| Chromium `@quick` (post-a11y fix) | `npm --prefix qa run test:quick` | **`13/13 PASS`** (`1.3m`, **`0` axe-core violations across all 6 pages**) |
+| Firefox `@quick` (post-a11y fix) | `npm --prefix qa run test:firefox` | **`12/12 PASS`, `1` skipped** (`1.4m`; `axe-core` runs in Chromium only) |
+| WebKit `@quick` (post-a11y fix) | `npm --prefix qa run test:webkit` | **`12/12 PASS`, `1` skipped** (`2.2m`; `axe-core` runs in Chromium only) |
+
+- **Unique Playwright scenarios**: `27` (`25` existing regressions + `2` new accessibility/keyboard tests). Note honestly: after the 2 semantic HTML accessibility edits (`AutomationPage.tsx`, `CommandLog.tsx`), the `@quick` subset (`13` Chromium, `12` Firefox, `12` WebKit) was re-run covering both edited pages; non-`@quick` specs (`07-phase4-recovery`, synthetic/boundary specs) passed right before those edits and were not repeated a second time.
+- **One-command local runners**: `.\qa\run-qa.ps1` (full Chromium + migrations + retention), `.\qa\run-qa.ps1 -Suite quick`, `.\qa\run-qa.ps1 -Suite cross-browser`.
+
+### Section D Findings & Fixes
+
+| ID | Severity | Status | Component | Summary & Evidence |
+| --- | --- | --- | --- | --- |
+| `QA-D-001` | Medium (WCAG `serious`) | **PASS (fixed)** | `web/src/pages/AutomationPage.tsx` | `<dl>` contained `<p>` directly inside group `<div>` alongside `<dt>`/`<dd>` (`axe-core` `definition-list`). Moved `<p>` inside `<dd>` (visually identical). Post-fix `axe-report.json`: `violations: []`. |
+| `QA-D-002` | Medium (WCAG `serious`) | **PASS (fixed)** | `web/src/components/CommandLog.tsx` | Scrollable `.overflow-x-auto` table wrapper lacked keyboard access on `#lab` (`axe-core` `scrollable-region-focusable`). Added `tabIndex={0}`, `role="region"`, `aria-label="Command history table"`, and focus ring. Post-fix `axe-report.json`: `violations: []`. |
+
+### Measured Phase 6 Verification Metrics (`qa/artifacts/*.json`)
+- **Alerts & duplicates**: `112` DB alert rows (`112` displayed in UI), `0` duplicate alert IDs, `0` duplicate telemetry keys, `0` same-state consecutive transitions, `mq135_trend`: `2` cycles (`aloe 8s`, `orchid 12s`, **`0` cycles `<= 4.5s`**).
+- **Phase 4 guided demo**: Run 1 & Run 2 both `PASS`; `local_cutoff_elapsed_seconds=16`, recovery `21.34s` / `21.83s`, `suppressed_ticks=10`, restore `1.3s` / `1.31s`.
+- **Broker stop/restart**: `rows 2255 → 2259`, `duplicate_keys=0`, `broker_recovery_ms=8438`, `total_outage_ms=10090`.
+- **Control coverage**: **`46/46`** UI controls covered across desktop (`1440×900`), tablet (`768×1024`), and mobile (`390×844`). Zero flaky failures observed.
+
+### Untested / Remaining Issues
+- **GitHub-hosted CI**: `.github/workflows/ci.yml` validated locally via YAML parse only; **NOT RUN** on GitHub Actions yet.
+- **Full non-`@quick` specs on Firefox/WebKit**: Only `@quick` critical flows (`12/12` each) ran on Firefox/WebKit; `07-phase4-recovery` and synthetic specs ran on Chromium only.
+- **Live `smart-nursery` stack**: Still runs the pre-Phase-6 image until owner runs `docker compose up --build -d --wait`.
+- **Production limitations**: Pooled single-host load (`10` MQTT conns), single-worker Uvicorn read cap (`~40–75 RPS`), unpartitioned `telemetry` table, anonymous local broker, no physical ESP32 validation.
+
+### Release Recommendation
+**GO for local demo / portfolio release** (no blocking defects; clean isolated teardown; all automated suites green). Before any public or hardware deployment, add Mosquitto TLS/ACLs, PostgreSQL partitioning, and multi-worker/externalized pub/sub.

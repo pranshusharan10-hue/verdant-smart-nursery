@@ -5,7 +5,12 @@ Base URL: `http://127.0.0.1:${API_PORT:-8000}` (`.env` sets `API_PORT=18000` loc
 ## REST Endpoints
 
 ### `GET /health`
-Returns `200` when DB, MQTT, and writer are healthy (`503` when degraded). Includes `ws_clients`, `queue_depth`, `stale_after_seconds` (`6.0`), `counters`, `total_rows`, and `device_count`.
+Returns `200` when DB, MQTT, and writer are healthy (`503` when degraded). Includes:
+- `ws_clients`, `queue_depth`, `queue_maxsize`, `batch_size`, `batch_max_wait_ms`, `stale_after_seconds` (`6.0`)
+- `counters`: `received`, `inserted`, `duplicates`, `rejected`, `dropped_full`, `dropped_full_bench`, `dropped_full_normal`, `db_errors`, `batches_committed`, `acks_received`, `alerts_recorded`, `commands_published`, `commands_expired`
+- `commit_latency_ms`: bounded percentile summary (`samples`, `p50`, `p95`, `p99`, `max`) over the last `2,000` committed rows measured after `conn.commit()`
+- `retention`: `{ enabled, dry_run, max_age_days, batch_size, max_batches_per_run, interval_seconds, last_run }` (`enabled=false` and `dry_run=true` by default)
+- `total_rows`, `device_count`
 
 ### `GET /api/zones`
 Latest reading per device/zone with `last_seen_at`, `age_seconds`, `stale` (`true` after `6s`), `active_alerts`, and `latest` (original Telemetry v1 fields plus additive fields below).
@@ -65,3 +70,25 @@ On connect sends `snapshot` (zones, `latest_telemetry_id`, `latest_alert_id`, st
 
 ## Additive Telemetry v1 Fields (MQTT `nursery/v1/{device_id}/telemetry`)
 Original 15 fields remain unchanged. Optional additive fields: `mode`, `locked`, `rain`, `grow_light_on`, `grow_light_reason`, `faults`, `soil_stuck`, `high_temp_warning`, `mq135_trend_warning`, `mq135_baseline`, `low_threshold`, `high_threshold`, `manual_remaining_seconds`, `recovery_summary` (includes `local_cutoff_at`, `local_cutoff_reason`, `local_cutoff_elapsed_seconds`).
+
+## Environment Configuration & Retention CLI
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `INGEST_QUEUE_MAXSIZE` | `1024` | Bounded handoff queue between MQTT callback and DB writer |
+| `INGEST_BATCH_SIZE` | `50` | Max telemetry/ack items per DB transaction (`1..500`) |
+| `INGEST_BATCH_MAX_WAIT_MS` | `20` | Max wait before flushing a partial batch (`0..500`) |
+| `DB_POOL_MAX_SIZE` | `8` | `psycopg_pool` max read connections (`>= 2`) |
+| `STALE_AFTER_SECONDS` | `6.0` | Threshold before marking a zone stale |
+| `RETENTION_ENABLED` | `false` | Enables periodic monitor-loop retention check when `true` |
+| `RETENTION_DRY_RUN` | `true` | Defense-in-depth flag; keeps scheduled retention read-only unless `false` |
+| `RETENTION_MAX_AGE_DAYS` | `30` | Rows with `recorded_at < NOW() - N days` are eligible (`1..3650`) |
+| `RETENTION_BATCH_SIZE` | `1000` | Max rows deleted per committed transaction (`1..50000`) |
+| `RETENTION_MAX_BATCHES_PER_RUN` | `10` | Upper bound on batches per retention invocation (`1..1000`) |
+| `RETENTION_INTERVAL_SECONDS` | `3600` | Wait between scheduled retention passes (`>= 60`) |
+
+Manual bounded retention CLI (defaults to `--dry-run`; never deletes without `--execute`):
+```powershell
+docker compose exec api python -m retention --dry-run
+docker compose exec api python -m retention --execute --max-age-days 30 --batch-size 1000 --max-batches 10
+```

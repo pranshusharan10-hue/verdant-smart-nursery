@@ -18,7 +18,12 @@ export function CommandLog({
   }
 
   return (
-    <div className="overflow-x-auto">
+    <div
+      tabIndex={0}
+      role="region"
+      aria-label="Command history table"
+      className="overflow-x-auto rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1C462F]/40"
+    >
       <table className="w-full min-w-[540px] border-collapse text-left text-xs">
         <thead>
           <tr className="border-b border-[#E4DFD4] text-[11px] font-semibold uppercase tracking-wide text-[#6C7066]">

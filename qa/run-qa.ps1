@@ -1,5 +1,5 @@
 param(
-  [ValidateSet("full", "quick")]
+  [ValidateSet("full", "quick", "cross-browser")]
   [string]$Suite = "full",
   [string]$Project = "verdant-qa",
   [switch]$KeepStack,
@@ -86,6 +86,13 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Failed to start isolated QA Compose stack" }
   $StackStarted = $true
 
+  Write-Host "[QA] Verifying DB migrations and retention on disposable databases..."
+  docker compose -p $Project --env-file $EnvFile -f $ComposeFile exec -T api python verify_db.py
+  if ($LASTEXITCODE -ne 0) { throw "DB migration/retention verification failed" }
+
+  docker compose -p $Project --env-file $EnvFile -f $ComposeFile exec -T api python -m retention --dry-run
+  if ($LASTEXITCODE -ne 0) { throw "Retention dry-run CLI check failed" }
+
   Write-Host "[QA] Warming isolated DB with initial readings (~10s)..."
   Start-Sleep -Seconds 10
 
@@ -98,6 +105,8 @@ try {
   Write-Host "[QA] Running Playwright suite: $Suite"
   if ($Suite -eq "quick") {
     npm run --prefix $QaDir test:quick
+  } elseif ($Suite -eq "cross-browser") {
+    npm run --prefix $QaDir test:all-browsers
   } else {
     npm run --prefix $QaDir test
   }
