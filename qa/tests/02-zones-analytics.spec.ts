@@ -167,4 +167,25 @@ test.describe("A.2 Zones and Analytics", () => {
     await expect(page.getByText(/Showing \d+ readings/)).toContainText("Aloe");
     await page.unroute("**/api/zones/tomato/history?limit=480");
   });
+
+  test("irrigation usage and baseline comparison controls work with disclaimer", async ({ page }) => {
+    await openApp(page, "analytics");
+    await waitForLiveWs(page);
+    const section = page.getByRole("region", { name: "Irrigation usage and baseline comparison" });
+    await expect(section).toBeVisible();
+    await expect(section.getByText(/no real-world water-saving claims/i)).toBeVisible();
+    await expect(section.getByRole("cell", { name: /Tomato/i })).toBeVisible();
+
+    await section.locator("#cmp-ticks").selectOption("576");
+    await section.locator("#cmp-schedule").selectOption("24-3");
+    await section.locator("#cmp-flow").fill("0.5");
+    await section.locator("#cmp-rain").fill("0.1");
+    await section.getByRole("button", { name: "Compare" }).click();
+    await expect(section.getByText("No real-world water-saving claims.", { exact: false })).toBeVisible();
+
+    // Invalid flow boundary leaves table intact and displays inline error
+    await section.locator("#cmp-flow").fill("0");
+    await section.getByRole("button", { name: "Compare" }).click();
+    await expect(section.getByRole("alert").filter({ hasText: /between 0\.01 and 10/i })).toBeVisible();
+  });
 });

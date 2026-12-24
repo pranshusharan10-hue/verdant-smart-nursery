@@ -45,6 +45,11 @@ POST /api/zones/tomato/commands
 ### `GET /api/zones/{zone}/commands` & `GET /api/zones/{zone}/commands/{command_id}`
 Inspect persisted command status (`pending`, `applied`, `rejected`, `expired`, `failed`), `duplicate_count`, and ack payload.
 
+### `GET /api/analytics/irrigation`
+Deterministic same-weather comparison of threshold-based vs fixed-schedule irrigation plus persisted DB simulated usage (per zone).
+- Query params: `ticks` (`24..2880`, default `288`), `flow_l_per_tick` (`0..10`, default `0.25`), `rain_probability` (`0..0.5`, default `0.0`), `schedule_period_ticks` (`2..144`, default `12`), `schedule_run_ticks` (`1..24`, `< period`, default `2`).
+- Explicitly labeled `source: "simulated"` with disclaimer (assumed model only; not physical water savings).
+
 ### `GET /api/demo/status`, `POST /api/demo/start`, `POST /api/demo/restore`
 Server-side deterministic failure demo on `tomato` (dry soil `29%`, `no_flow`, pump ON, `20s` blackout `>16s` timeout, stale check, unaffected zones check, recovery + `local_cutoff_at` evidence, lockout check). `POST /api/demo/start` and `/restore` return `202` when started, `409` if already running/restoring, or `503` if MQTT is down. Progress streams via WS `type: "demo"`.
 

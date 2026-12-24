@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 import psycopg
 from psycopg_pool import PoolTimeout
 
+from analytics import build_irrigation_analytics
 from config import Settings
 from db import Database
 from demo import DemoRunner
@@ -252,6 +253,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return JSONResponse(status_code=404, content={"detail": "command not found"})
         return JSONResponse(status_code=200, content=record)
 
+    @app.get("/api/analytics/irrigation")
+    def irrigation_analytics(
+        ticks: int = Query(default=288, ge=24, le=2880),
+        flow_l_per_tick: float = Query(default=0.25, gt=0.0, le=10.0),
+        rain_probability: float = Query(default=0.0, ge=0.0, le=0.5),
+        schedule_period_ticks: int = Query(default=12, ge=2, le=144),
+        schedule_run_ticks: int = Query(default=2, ge=1, le=24),
+    ) -> JSONResponse:
+        if schedule_run_ticks >= schedule_period_ticks:
+            return JSONResponse(status_code=422, content={"detail": "schedule_run_ticks must be < schedule_period_ticks"})
+        try:
+            payload = build_irrigation_analytics(
+                db,
+                ticks=ticks,
+                flow_l_per_tick=flow_l_per_tick,
+                rain_probability=rain_probability,
+                schedule_period_ticks=schedule_period_ticks,
+                schedule_run_ticks=schedule_run_ticks,
+            )
+        except (psycopg.Error, PoolTimeout):
+            return JSONResponse(status_code=503, content={"detail": "database unavailable"})
+        return JSONResponse(status_code=200, content=payload)
+
     @app.get("/api/demo/status")
     def demo_status() -> JSONResponse:
         return JSONResponse(status_code=200, content=demo_runner.get_status())
@@ -327,23 +351,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 for row in replay_a:
                     await websocket.send_json({"type": "alert", "id": row["id"], "replayed": True, "data": row})
 
-            while True:
-                try:
-                    msg = await asyncio.wait_for(client.queue.get(), timeout=10.0)
-                except asyncio.TimeoutError:
-                    await websocket.send_json({
-                        "type": "heartbeat",
-                        "data": {
-                            "source": "simulated",
-                            "mqtt_connected": ingestor.health_snapshot()["mqtt_connected"],
-                            "server_time": datetime.now(timezone.utc).isoformat(),
-                        },
-                    })
-                    continue
-                if msg is None:
-                    await websocket.close(code=1013, reason="slow consumer")
-                    break
-                await websocket.send_json(msg)
+            queue_task = asyncio.create_task(client.queue.get())
+            recv_task = asyncio.create_task(websocket.receive())
+            try:
+                while True:
+                    done, _pending = await asyncio.wait(
+                        (queue_task, recv_task),
+                        timeout=10.0,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if not done:
+                        await websocket.send_json({
+                            "type": "heartbeat",
+                            "data": {
+                                "source": "simulated",
+                                "mqtt_connected": ingestor.health_snapshot()["mqtt_connected"],
+                                "server_time": datetime.now(timezone.utc).isoformat(),
+                            },
+                        })
+                        continue
+                    if recv_task in done:
+                        frame = recv_task.result()
+                        if frame.get("type") == "websocket.disconnect":
+                            break
+                        recv_task = asyncio.create_task(websocket.receive())
+                    if queue_task in done:
+                        msg = queue_task.result()
+                        if msg is None:
+                            await websocket.close(code=1013, reason="slow consumer")
+                            break
+                        await websocket.send_json(msg)
+                        queue_task = asyncio.create_task(client.queue.get())
+            finally:
+                for task in (queue_task, recv_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(queue_task, recv_task, return_exceptions=True)
         except WebSocketDisconnect:
             pass
         finally:

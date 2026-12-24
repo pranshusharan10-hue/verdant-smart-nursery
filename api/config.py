@@ -30,6 +30,9 @@ class Settings:
     db_user: str = "nursery"
     db_password: str = "nursery_local_demo"
     queue_maxsize: int = 1024
+    batch_size: int = 50
+    batch_max_wait_ms: int = 20
+    db_pool_max_size: int = 8
     max_payload_bytes: int = 16384
     stale_after_seconds: float = 6.0
     cmd_default_ttl_seconds: int = 10
@@ -37,6 +40,12 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        batch_size = _int_env("INGEST_BATCH_SIZE", 50, 1)
+        if batch_size > 500:
+            raise ValueError("INGEST_BATCH_SIZE must be <= 500")
+        batch_wait = _int_env("INGEST_BATCH_MAX_WAIT_MS", 20, 0)
+        if batch_wait > 500:
+            raise ValueError("INGEST_BATCH_MAX_WAIT_MS must be <= 500")
         return cls(
             mqtt_host=os.getenv("MQTT_HOST", "broker"),
             mqtt_port=_int_env("MQTT_PORT", 1883, 1),
@@ -49,6 +58,9 @@ class Settings:
             db_user=os.getenv("DB_USER", "nursery"),
             db_password=os.getenv("DB_PASSWORD", "nursery_local_demo"),
             queue_maxsize=_int_env("INGEST_QUEUE_MAXSIZE", 1024, 1),
+            batch_size=batch_size,
+            batch_max_wait_ms=batch_wait,
+            db_pool_max_size=_int_env("DB_POOL_MAX_SIZE", 8, 2),
             max_payload_bytes=_int_env("MAX_PAYLOAD_BYTES", 16384, 256),
             stale_after_seconds=_float_env("STALE_AFTER_SECONDS", 6.0, 1.0),
             cmd_default_ttl_seconds=_int_env("CMD_DEFAULT_TTL_SECONDS", 10, 1),

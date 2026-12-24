@@ -6,6 +6,7 @@ import type {
   DemoStatus,
   HealthResponse,
   HistoryResponse,
+  IrrigationAnalyticsResponse,
   ZonesResponse,
 } from "./types";
 
@@ -120,6 +121,25 @@ export function startDemo(): Promise<DemoStatus> {
 
 export function restoreDemo(): Promise<DemoStatus> {
   return fetchJson<DemoStatus>("/api/demo/restore", { method: "POST" });
+}
+
+export function getIrrigationAnalytics(
+  params: {
+    ticks?: number;
+    flowLPerTick?: number;
+    rainProbability?: number;
+    schedulePeriodTicks?: number;
+    scheduleRunTicks?: number;
+  } = {},
+  signal?: AbortSignal,
+): Promise<IrrigationAnalyticsResponse> {
+  const qs = new URLSearchParams();
+  if (params.ticks !== undefined) qs.set("ticks", String(params.ticks));
+  if (params.flowLPerTick !== undefined) qs.set("flow_l_per_tick", String(params.flowLPerTick));
+  if (params.rainProbability !== undefined) qs.set("rain_probability", String(params.rainProbability));
+  if (params.schedulePeriodTicks !== undefined) qs.set("schedule_period_ticks", String(params.schedulePeriodTicks));
+  if (params.scheduleRunTicks !== undefined) qs.set("schedule_run_ticks", String(params.scheduleRunTicks));
+  return fetchJson<IrrigationAnalyticsResponse>(`/api/analytics/irrigation?${qs.toString()}`, { signal });
 }
 
 export function buildWsUrl(params: {

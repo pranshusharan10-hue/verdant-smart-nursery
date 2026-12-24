@@ -3,6 +3,7 @@ import { RefreshCw } from "lucide-react";
 import { zoneLabel } from "../format";
 import type { HistoryResponse, TelemetryReading, ZoneSnapshot } from "../types";
 import { AirAndLightCharts, TempHumidityChart } from "../components/EnvCharts";
+import { IrrigationComparison } from "../components/IrrigationComparison";
 import { SoilChart } from "../components/SoilChart";
 import { ZoneSelector } from "../components/ZoneSelector";
 
@@ -188,6 +189,8 @@ export function AnalyticsPage({
       </section>
 
       <AirAndLightCharts readings={series} />
+
+      <IrrigationComparison />
     </div>
   );
 }

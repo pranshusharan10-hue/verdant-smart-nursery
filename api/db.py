@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS telemetry (
     source TEXT NOT NULL CHECK (source = 'simulated'),
     recorded_at TIMESTAMPTZ NOT NULL,
     received_at TIMESTAMPTZ NOT NULL,
+    persisted_at TIMESTAMPTZ NULL DEFAULT clock_timestamp(),
     temperature_c DOUBLE PRECISION NOT NULL,
     humidity_percent DOUBLE PRECISION NOT NULL CHECK (humidity_percent >= 0 AND humidity_percent <= 100),
     ldr_raw INTEGER NOT NULL CHECK (ldr_raw >= 0 AND ldr_raw <= 4095),
@@ -33,6 +34,9 @@ CREATE TABLE IF NOT EXISTS telemetry (
 ALTER TABLE telemetry
     ADD COLUMN IF NOT EXISTS meta JSONB NOT NULL DEFAULT '{}'::jsonb;
 
+ALTER TABLE telemetry
+    ADD COLUMN IF NOT EXISTS persisted_at TIMESTAMPTZ NULL DEFAULT clock_timestamp();
+
 CREATE INDEX IF NOT EXISTS idx_telemetry_device_recorded
     ON telemetry (device_id, recorded_at DESC, id DESC);
 
@@ -44,6 +48,14 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_recorded_at
 
 CREATE INDEX IF NOT EXISTS idx_telemetry_device_received
     ON telemetry (device_id, received_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_live_device_recorded
+    ON telemetry (device_id, recorded_at DESC, id DESC)
+    WHERE device_id NOT LIKE 'bench-%%';
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_live_device_received
+    ON telemetry (device_id, received_at DESC, id DESC)
+    WHERE device_id NOT LIKE 'bench-%%';
 
 CREATE TABLE IF NOT EXISTS alert_events (
     id BIGSERIAL PRIMARY KEY,
@@ -135,8 +147,10 @@ FROM telemetry t
 JOIN (
     SELECT device_id, MAX(received_at) AS last_seen_at
     FROM telemetry
+    WHERE device_id NOT LIKE 'bench-%%'
     GROUP BY device_id
 ) ls ON ls.device_id = t.device_id
+WHERE t.device_id NOT LIKE 'bench-%%'
 ORDER BY t.device_id, t.recorded_at DESC, t.id DESC
 """
 
@@ -334,6 +348,60 @@ def insert_event_on_conn(
     return int(row[0]) if row is not None else None
 
 
+def insert_events_batch_on_conn(
+    conn: psycopg.Connection,
+    items: list[tuple[TelemetryEvent, datetime]],
+    *,
+    commit: bool = False,
+) -> dict[tuple[str, str, int], int]:
+    """Multi-row insert returning (device_id, boot_id, seq) -> id for newly inserted rows.
+
+    Expects caller to have deduplicated intra-batch keys in FIFO order.
+    """
+    if not items:
+        return {}
+    row_placeholders = "(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+    sql = (
+        "INSERT INTO telemetry ("
+        "schema_version, device_id, zone, boot_id, seq, source, "
+        "recorded_at, received_at, temperature_c, humidity_percent, "
+        "ldr_raw, mq135_raw, pir_state, soil_percent, pump_on, reason, meta"
+        ") VALUES "
+        + ", ".join([row_placeholders] * len(items))
+        + " ON CONFLICT (device_id, boot_id, seq) DO NOTHING "
+        "RETURNING id, device_id, boot_id::text, seq"
+    )
+    params: list[object] = []
+    for event, received_at in items:
+        params.extend([
+            event.schema_version,
+            event.device_id,
+            event.zone,
+            event.boot_id,
+            event.seq,
+            event.source,
+            event.recorded_at.astimezone(timezone.utc),
+            received_at.astimezone(timezone.utc),
+            event.temperature_c,
+            event.humidity_percent,
+            event.ldr_raw,
+            event.mq135_raw,
+            event.pir_state,
+            event.soil_percent,
+            event.pump_on,
+            event.reason,
+            Jsonb(event.meta),
+        ])
+    inserted_ids: dict[tuple[str, str, int], int] = {}
+    with conn.cursor() as cur:
+        cur.execute(sql, params)
+        for row in cur.fetchall():
+            inserted_ids[(str(row[1]), str(row[2]), int(row[3]))] = int(row[0])
+    if commit:
+        conn.commit()
+    return inserted_ids
+
+
 def insert_alert_on_conn(
     conn: psycopg.Connection,
     zone: str,
@@ -369,6 +437,8 @@ def apply_ack_on_conn(
     conn: psycopg.Connection,
     ack: AckEvent,
     received_at: datetime,
+    *,
+    commit: bool = True,
 ) -> dict[str, object] | None:
     ack_doc = {
         "schema_version": ack.schema_version,
@@ -426,7 +496,8 @@ def apply_ack_on_conn(
                     (ack.command_id, ack.device_id),
                 )
                 row = cur.fetchone()
-    conn.commit()
+    if commit:
+        conn.commit()
     return _format_command_row(row) if row is not None else None
 
 
@@ -444,7 +515,7 @@ class Database:
         self._pool = ConnectionPool(
             kwargs=settings.db_kwargs(),
             min_size=1,
-            max_size=4,
+            max_size=settings.db_pool_max_size,
             timeout=3.0,
             open=False,
         )

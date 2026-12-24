@@ -1,15 +1,19 @@
 # Status
-Phase: steps/4.md (Phase 4 guided failure recovery + Section B QA) complete and verified on isolated `verdant-qa` (`:28000`/`:25173`).
+Phase: steps/5.md + Phase 5B micro-batch optimization complete; Phase 6 not started.
 Live stack (untouched): `smart-nursery` (`web` `:15173`, `api` `:18000`, internal `broker`/`db`, volume `smart-nursery_nursery_data`).
 Local `.env` (gitignored): `API_PORT=18000`, `WEB_PORT=15173`.
-Phase 4 additions (`API.md` updated):
-- `simulator/model.py`: `local_cutoff_at`/`local_cutoff_reason`/`local_cutoff_elapsed_seconds` in `recovery_summary`, plus `set_soil` command (`0..100`, preserves lockouts).
-- `api/demo.py` + `demo_runs` table: server-side `GET /api/demo/status`, `POST /api/demo/start` (`409` overlap guard), `POST /api/demo/restore` (safe mid-blackout wait + snapshot restore), WS `type: "demo"`.
-- `web/src/components/DemoPanel.tsx` in Simulation Lab: one-click `Start Demo` / `Restore`, 7-step timeline, expected vs observed, evidence, PASS/FAIL summary, failure explanation.
+Phase 5B config (`api/config.py`): `INGEST_BATCH_SIZE=50`, `INGEST_BATCH_MAX_WAIT_MS=20`, `DB_POOL_MAX_SIZE=8`, `INGEST_QUEUE_MAXSIZE=1024`.
+Changes:
+- `api/db.py`, `api/ingest.py`: Multi-row tx batching, intra-batch dedupe, bad-row isolation, rollback snapshot, shutdown flush, post-commit WS publish, partial live indexes.
+- `api/main.py`: Concurrent WS receive wait for immediate disconnect cleanup (`QA-A-005`).
+- `/health`: Added `dropped_full_bench`, `dropped_full_normal`, `batches_committed`, `commit_latency_ms` (last 2,000 commits).
+- `bench/`: Per-source reconciliation, post-commit timing, `-Prefix` flag (baseline JSON preserved).
 Commands:
-- `.\qa\run-qa.ps1` (`14/14` sim, `13/13` API, web build, QA tsc, `24/24` Playwright PASS, `41/41` controls)
-- `.\qa\run-qa.ps1 -Suite quick` (11-test smoke subset)
-Measured: Cutoff `16s` (runs 1 & 2), recovery `21.68s`/`21.69s`, `10` suppressed ticks, restore `1.3s`; broker restart recovery `8.4s` (`468 -> 472` rows, `0` dupes); `0` MQ-135 cycles.
-Evidence: `QA-REPORT.md`, `qa/artifacts/phase4-metrics.json`, `qa/artifacts/broker-recovery.json`, `qa/artifacts/alert-metrics.json`.
-Pending: Live `smart-nursery` rebuild (`docker compose up -d --build simulator api web`) when owner chooses; `QA-A-005` deferred to Phase 5.
-Next action: Start `steps/5.md` when requested.
+- `.\bench\run-bench.ps1 -Prefix opt-` (isolated `verdant-bench` `:38000`/`:35173`)
+- `.\qa\run-qa.ps1` (`14/14` sim, `17/17` API, web build, QA tsc, `25/25` Playwright PASS, `46/46` controls)
+Results (`BENCHMARK.md`):
+- `1,000` dev (`500 mps`): `30,000/30,000` (was `16,614`; `0%` loss vs `44.62%`), `e2e p95 112.4ms` (was `4,486.2ms`, `-97.5%`), `post_commit p95 89.3ms`, `maxQ 10` (was `1,024`).
+- 10m soak (`1,000` dev): `300,000/300,000`, `0` drops/dupes/errors, `e2e p95 39.4ms`, `post_commit p95 36.95ms`, `db_conns 11->11`, DB `46->308 MiB`.
+- WS storm (`50` rapid reconnects): `+0s..+10s: 0` (was `+0s: 50`).
+Pending: Live `smart-nursery` rebuild when owner chooses; retention/partitioning for multi-day `1,000`-dev load; single-worker `~40-46 RPS` HTTP cap.
+Next action: Start `steps/6.md` when requested.

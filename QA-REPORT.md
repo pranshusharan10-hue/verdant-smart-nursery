@@ -140,3 +140,42 @@ All previous Section A and Repair evidence above is preserved intact. Phase 4 ra
 - **`QA-A-005` (Low, deferred to Phase 5)**: Transient `ws_clients: 2` briefly after rapid reload; settles to `1` within `5s` poll (no leak reproduced).
 - **Phase 4 limitations**: Guided demo targets `tomato` only (per `steps/4.md`). `Restore` during blackout waits for the blackout window to expire before reset applies because suppressed commands are intentionally not buffered/bypassed. `QA-A-003` displays `16` vs `13` DB alerts during test snapshot due to live WS events arriving slightly after the SQL count query (still `<=200` loaded buffer).
 - **Untested / deferred**: Multi-tier load/soak (`steps/5.md`), Firefox/WebKit (`Section D`), and deploying Phase 4 changes to the live `smart-nursery` stack (owner-controlled).
+
+
+---
+
+## Phase 5 / Section C Benchmark & Regression Results (`2026-12-23`)
+
+Full benchmark tables, methodology, environment, and proposed optimizations are recorded in `BENCHMARK.md` (raw JSON in `bench/artifacts/`, gitignored). All runs used isolated `verdant-bench` (`:38000`/`:35173`) and `verdant-qa` (`:28000`/`:25173`); the user's `smart-nursery` stack remained untouched.
+
+### Summary Findings
+- **Device Scalability (`60s` / tier, `10` pooled MQTT conns)**: `10`, `100`, `250`, and `500` logical devices (`5–250 msg/s`) sustainable with `0` loss and `0` dupes. **Last sustainable tier**: `500` (`e2e p95 = 98.11 ms`, `maxQ = 13`, `db CPU = 73.98%`). **First degraded tier**: `1,000` (`500 msg/s` offered; `16,614` committed, `13,386` missing / `44.62%` loss, `dropped_full = 13,471`, `maxQ = 1,024`, `e2e p95 = 4,486.2 ms`). Single-row DB commit loop saturates around `~250–255` commits/s.
+- **Dashboard Concurrency**: `0` errors across `c=1..20` (`api_direct` peak `48.78` RPS / `593 ms` p95 at `c=20`; `web_proxy` peak `54.39` RPS / `591 ms` p95). Post-load latency matched baseline (`10.2–54.3 ms`).
+- **`QA-A-005` Resolved as Transient (No Leak)**: `50` rapid WS reconnect sessions (`10×5`, `1.79s`) → `ws_clients_before=0`, **`+0s: 50`**, **`+1s..+10s: 0`**, `persistent_leak_detected=false`. Cause: `/ws` awaits `queue.get()` without concurrently reading close frames; drops within `<1s`.
+- **10-Minute Soak (`100` devices, `600s`)**: `30,000/30,000` committed, `0` missing/dupes/drops/errors, `maxQ = 0`, `e2e p95 = 3.04 ms`, DB conns flat (`7.12 → 7.00`), total RAM `226.7 → 243.9 MiB` (`+17.2 MiB` cache/buffers as DB grew `36.0 → 63.7 MiB`).
+- **Irrigation Baseline Comparison (`288` ticks, `0.25 L/tick`, assumed model)**: `dry_2d_12x2` `-56.3%` to `-66.7%` volume; `rain10_2d_12x2` `-89.6%` to `-91.7%`; `dry_2d_24x3` `-41.7%` to `-55.6%` (with brief `0.35–1.74%` below-target trade-off). No physical water-saving claims.
+
+### Regression Suite (`.\qa\run-qa.ps1`)
+- Simulator unit tests: **`14/14 PASS`** (`0.651s`)
+- API unit tests: **`14/14 PASS`** (includes `test_irrigation_comparison_deterministic` and `/api/analytics/irrigation` route check)
+- Frontend `tsc --noEmit && vite build` & QA `tsc --noEmit`: **PASS**
+- Playwright isolated suite (`verdant-qa`): **`25/25 PASS`** (`4.4m`; includes new Irrigation Comparison controls + validation test; **`46/46` UI controls covered**)
+
+---
+
+## Phase 5B — Micro-Batching Correctness & Regression Results (`2026-12-24`)
+
+Full before/after tables, reconciliation, and soak measurements are appended in `BENCHMARK.md` §6 (baseline `bench/artifacts/*.json` preserved; optimized runs in `bench/artifacts/opt-*.json`). Isolated stacks `verdant-bench` and `verdant-qa` tore down cleanly; the live `smart-nursery` stack remained untouched.
+
+### Summary Verification
+- **1,000-device lossless target met (iteration 1)**: `30,000/30,000` committed (`0` loss, `0` dupes, `0` DB errors, `dropped_full_bench=0`, `dropped_full_normal=0`, `maxQ=10`, `e2e p95=112.43 ms`, `post_commit p95=89.33 ms`).
+- **10-minute soak (`1,000` dev, `600s`)**: `300,000/300,000` committed, `0` drops/dupes/errors, `maxQ=6`, `e2e p95=39.40 ms`, `post_commit p95=36.95 ms`, `db_conns` flat (`11→11`), `api` RAM `56.1→58.9 MiB`, `db` RAM `112.4→284.5 MiB` (buffering `46.4→308.1 MiB` DB growth).
+- **`QA-A-005` fixed**: Concurrent `websocket.receive()` wait inside `/ws` cleared `50` rapid reconnect sessions immediately (`ws_clients_after`: `+0s..+10s: 0`, improved from `+0s: 50`; `persistent_leak_detected=false`).
+- **Batch correctness unit tests added (`api/test_api.py`)**: `test_batch_dedupe_and_post_commit_ws_order`, `test_batch_bad_row_isolation_and_shutdown_flush`, `test_partial_batch_low_traffic_and_dropped_bench_counters`.
+
+### Regression Suite (`.\qa\run-qa.ps1`)
+- Simulator unit tests: **`14/14 PASS`** (`0.616s`)
+- API unit tests: **`17/17 PASS`** (`1.051s`)
+- Frontend `tsc --noEmit && vite build` (`11.78s`) & QA `tsc --noEmit`: **PASS**
+- Playwright isolated suite (`verdant-qa`): **`25/25 PASS`** (`4.3m`; **`46/46` existing UI controls covered**)
+- Remaining non-blocking notes: unbounded DB growth at `1,000` dev (`~300 MiB / 10 min`), single Uvicorn worker HTTP ceiling (`~40–46 RPS`), and live `smart-nursery` stack awaiting owner rebuild.
