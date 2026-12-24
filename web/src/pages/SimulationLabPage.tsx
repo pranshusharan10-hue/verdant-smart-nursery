@@ -89,6 +89,7 @@ export function SimulationLabPage({
             Recovery & actuator controls ({zoneLabel(selectedZone.zone)})
           </h2>
           <ZoneControls
+            allowCommandId
             zone={selectedZone}
             inFlightActions={inFlightActions}
             onSendCommand={onSendCommand}

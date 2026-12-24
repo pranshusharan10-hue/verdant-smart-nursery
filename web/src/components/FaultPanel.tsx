@@ -7,6 +7,9 @@ const FAULT_OPTIONS: Array<{ id: FaultKind; label: string; desc: string }> = [
   { id: "no_flow", label: "No flow", desc: "Pump draws power but delivers no water; triggers lockout." },
   { id: "invalid_soil", label: "Invalid soil", desc: "Publishes null soil reading; pump halts immediately." },
   { id: "stuck_soil", label: "Stuck soil", desc: "Freezes reported soil value while true state drifts." },
+  { id: "motion", label: "PIR motion", desc: "Hold motion high. An event fires on the rising edge." },
+  { id: "high_temp", label: "Heat spike", desc: "Report 38°C while enabled. Weather simulation continues." },
+  { id: "mq135_trend", label: "Air sensor spike", desc: "Hold raw MQ-135 at 650 after warm-up. The trend rule still applies." },
 ];
 
 interface FaultPanelProps {
@@ -103,7 +106,7 @@ export function FaultPanel({
         </div>
 
         <div className={compact ? "grid grid-cols-1 gap-1.5" : "space-y-2"}>
-          {FAULT_OPTIONS.map((f) => {
+          {FAULT_OPTIONS.filter((_, i) => !compact || i < 3).map((f) => {
             const on = activeFaults.has(f.id);
             const key = `fault:${f.id}`;
             return (

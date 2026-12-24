@@ -4,6 +4,18 @@ from model import zones
 
 
 class TestModel(unittest.TestCase):
+    def test_lab_sensor_inputs_preserve_trend_rules(self):
+        z = zones()[0]
+        z.faults.update(["motion", "high_temp", "mq135_trend"])
+        rows = [z.tick(i, "lab") for i in range(6)]
+        self.assertTrue(all(r["pir_state"] and r["high_temp_warning"] for r in rows))
+        self.assertFalse(rows[4]["mq135_trend_warning"])
+        self.assertTrue(rows[5]["mq135_trend_warning"])
+        z.faults.clear()
+        row = z.tick(6, "lab")
+        self.assertLess(row["temperature_c"], 38)
+        self.assertLess(row["mq135_raw"], 650)
+
     def test_hysteresis(self):
         z = zones()[0]
         self.assertEqual([z.decide(x) for x in (44, 35, 44, 55, 44)],
@@ -78,6 +90,13 @@ class TestModel(unittest.TestCase):
             now_mono=2.0,
         )
         self.assertEqual(bad["status"], "rejected")
+        collapsed = z.handle_command(
+            {**base, "command_id": "77777777-7777-4777-8777-777777777777",
+             "action": "set_thresholds", "params": {"low": 35.001, "high": 35.002}},
+            now_utc=now, now_mono=2.0,
+        )
+        self.assertEqual(collapsed["status"], "rejected")
+        self.assertEqual((z.low, z.high), (20, 60))
 
         expired = z.handle_command(
             {**base, "command_id": "33333333-3333-4333-8333-333333333333", "expires_at": "2026-12-23T10:00:01+00:00", "action": "off", "params": {}},

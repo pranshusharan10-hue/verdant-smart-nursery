@@ -15,7 +15,7 @@ PROFILES = [
     ("orchid", 38, 60, 45),
 ]
 
-VALID_FAULTS = frozenset({"invalid_soil", "stuck_soil", "no_flow"})
+VALID_FAULTS = frozenset({"invalid_soil", "stuck_soil", "no_flow", "high_temp", "motion", "mq135_trend"})
 VALID_MODES = frozenset({"auto", "off", "manual"})
 MAX_MANUAL_SECONDS = 16
 MAX_BLACKOUT_SECONDS = 60
@@ -319,7 +319,11 @@ class Zone:
                 self._blackout_cutoff_elapsed_s = self._last_cutoff_elapsed_s
         ldr_raw = round(3900 * sun * (0.45 if effective_rain else 1))
         mq135_raw = rng.randint(480, 530)
-        temp_rounded = round(temp, 2)
+        # Lab overrides affect reported sensor inputs, not the underlying weather.
+        # Let a newly started sensor establish its normal baseline first.
+        if "mq135_trend" in active_faults and len(self._mq135_window) >= 3:
+            mq135_raw = 650
+        temp_rounded = 38.0 if "high_temp" in active_faults else round(temp, 2)
         self._update_light(hour, ldr_raw)
         mq135_baseline = self._update_warnings(temp_rounded, mq135_raw)
         recovery_summary = self._update_blackout(now_mono, ts, reason)
@@ -338,7 +342,7 @@ class Zone:
             humidity_percent=round(humidity, 2),
             ldr_raw=ldr_raw,
             mq135_raw=mq135_raw,
-            pir_state=rng.random() < 0.035,
+            pir_state="motion" in active_faults or rng.random() < 0.035,
             soil_percent=reading,
             pump_on=self.pump,
             reason=reason,
@@ -464,7 +468,7 @@ class Zone:
             if not _is_finite_num(low) or not _is_finite_num(high):
                 return make_ack("rejected", "invalid_thresholds")
             low_f, high_f = float(low), float(high)
-            if not (0.0 <= low_f < high_f <= 100.0):
+            if not (0.0 <= low_f < high_f <= 100.0) or round(low_f, 2) >= round(high_f, 2):
                 return make_ack("rejected", "invalid_thresholds")
             self.low = round(low_f, 2)
             self.high = round(high_f, 2)
@@ -484,7 +488,7 @@ class Zone:
                 self._stuck_value = None
                 return make_ack("applied", "faults_cleared")
             enabled = params.get("enabled")
-            if fault_name not in VALID_FAULTS or type(enabled) is not bool:
+            if not isinstance(fault_name, str) or fault_name not in VALID_FAULTS or type(enabled) is not bool:
                 return make_ack("rejected", "invalid_fault")
             if enabled:
                 self.faults.add(fault_name)

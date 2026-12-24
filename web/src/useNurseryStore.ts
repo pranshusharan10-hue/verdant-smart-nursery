@@ -89,6 +89,7 @@ export function useNurseryStore() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [staleAfterSeconds, setStaleAfterSeconds] = useState<number>(DEFAULT_STALE_AFTER);
   const [wsState, setWsState] = useState<WsConnectionState>("connecting");
+  const [connectionKey, setConnectionKey] = useState(0);
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [mqttConnected, setMqttConnected] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
@@ -258,6 +259,7 @@ export function useNurseryStore() {
     let reconnectTimer: number | null = null;
     let attempt = 0;
     let closedByEffect = false;
+    let snapshotAlertId = 0;
 
     const handleEnvelope = (env: WsEnvelope) => {
       if (!mountedRef.current) return;
@@ -272,6 +274,7 @@ export function useNurseryStore() {
         if (typeof d.latest_telemetry_id === "number" && d.latest_telemetry_id > latestTelemetryIdRef.current) {
           latestTelemetryIdRef.current = d.latest_telemetry_id;
         }
+        if (typeof d.latest_alert_id === "number") snapshotAlertId = d.latest_alert_id;
         if (typeof d.latest_alert_id === "number" && d.latest_alert_id > latestAlertIdRef.current) {
           latestAlertIdRef.current = d.latest_alert_id;
         }
@@ -316,6 +319,8 @@ export function useNurseryStore() {
         if (!alert || typeof alert.id !== "number") return;
         if (alert.id > latestAlertIdRef.current) latestAlertIdRef.current = alert.id;
         setAlerts((prev) => mergeAlerts(prev, [alert]));
+        // Replayed transitions belong in history, but the snapshot already includes their result.
+        if (alert.id <= snapshotAlertId) return;
         if (alert.state === "active" || alert.state === "cleared") {
           setZones((prev) => {
             const z = prev[alert.zone];
@@ -402,6 +407,7 @@ export function useNurseryStore() {
           ws?.close();
           return;
         }
+        if (attempt > 0) void hydrateAll(ac.signal);
         attempt = 0;
         setReconnectAttempt(0);
         setWsState("live");
@@ -457,7 +463,7 @@ export function useNurseryStore() {
         ws.close();
       }
     };
-  }, [applyZoneSnapshotList, hydrateAll, setBanner]);
+  }, [applyZoneSnapshotList, hydrateAll, setBanner, connectionKey]);
 
   const pollCommandFallback = useCallback(
     (zone: string, commandId: string, triesLeft: number) => {
@@ -500,7 +506,7 @@ export function useNurseryStore() {
           setBanner(zone, body.action, "warning", `Duplicate command ignored (${rec.status})`);
         } else if (rec.status === "pending") {
           setBanner(zone, body.action, "pending", `Pending device ack for ${body.action} on ${zone}…`);
-          pollCommandFallback(zone, rec.command_id, 12);
+          pollCommandFallback(zone, rec.command_id, Math.ceil((body.ttl_seconds ?? 60) / 1.2) + 3);
         }
         return rec;
       } catch (err) {
@@ -591,6 +597,7 @@ export function useNurseryStore() {
     feedback,
     clearFeedback: () => setFeedback(null),
     activeAlertCount,
+    reconnect: () => setConnectionKey(key => key + 1),
     retry: () => {
       setLoading(true);
       void hydrateAll();

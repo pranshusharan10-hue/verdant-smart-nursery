@@ -87,6 +87,7 @@ export default function App() {
           wsState={store.wsState}
           reconnectAttempt={store.reconnectAttempt}
           lastSyncedAt={store.lastSyncedAt}
+          onReconnect={store.reconnect}
           onRefresh={store.retry}
           loading={store.loading}
         />

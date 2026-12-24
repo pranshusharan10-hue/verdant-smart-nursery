@@ -24,19 +24,21 @@ Bounded per-zone UTC history, newest first (`recorded_at DESC, id DESC`).
 
 ### `GET /api/alerts`
 Persisted alert transitions (`timeout_lock`, `invalid_soil`, `stuck_soil`, `high_temp`, `mq135_trend`, `stale`, `motion`, `recovery_summary`).
-- Query params: optional `zone`, `active_only` (`false`), `limit` (`1..500`, default `100`).
+- Optional filters include `zone`, `alert_type`, `active_only` (default false), `q` (case-insensitive literal text within messages, up to 100 characters) and `limit` (1–500, default 100).
+- The response orders events by descending database ID. To fetch the next page, keep the filters and pass `next_before_id` as `before_id`. The cursor is exclusive. A null cursor and `has_more=false` indicate the last page. `count` describes the current page.
+- Active-only mode resolves the latest active or cleared transition for each zone and event type first. Paging or searching cannot bring back an older warning after it has cleared.
 
 ### `POST /api/zones/{zone}/commands`
-Publishes a non-retained QoS 1 MQTT command (`nursery/v1/{device_id}/command`) with UUID `command_id` and expiry (`ttl_seconds`, `1..60`, default `10`). Returns `202` (`pending`), `200` (`duplicate: true` on repeated `command_id`), `422` (validation error), `404` (unknown zone), or `503` (MQTT/DB unavailable).
+Publishes a non-retained QoS 1 MQTT command (`nursery/v1/{device_id}/command`) with UUID `command_id` and expiry (`ttl_seconds`, `1..60`, default `10`). Returns `202` (`pending`), `200` (`duplicate: true` for matching target, action and normalized params with the same ID, retaining original expiry), `409` (ID reused for different target, action or params), `422` (validation error), `404` (unknown zone), or `503` (MQTT/DB unavailable).
 
 | `action` | `params` | Notes |
 | --- | --- | --- |
 | `auto` | `{}` | Resume auto hysteresis control (respects lockouts) |
 | `off` | `{}` | Force pump off (keeps lockout if engaged) |
 | `manual_water` | `{"duration_seconds": 1..16}` | Bounded; never bypasses `invalid_soil`, `timeout_lock`, 8-tick limit, or 16s monotonic deadline |
-| `set_thresholds` | `{"low": 0..100, "high": 0..100}` | Requires `0 <= low < high <= 100` |
+| `set_thresholds` | `{"low": 0..100, "high": 0..100}` | Both raw and two-decimal values must satisfy `0 <= low < high <= 100` |
 | `set_rain` | `{"enabled": bool}` | Toggle simulated rain |
-| `set_fault` | `{"fault": "invalid_soil"|"stuck_soil"|"no_flow", "enabled": bool}` or `{"fault": "none"}` | Toggle individual fault or clear all |
+| `set_fault` | `{"fault":"motion","enabled":true}` or `{"fault":"none"}` | Toggle `invalid_soil`, `stuck_soil`, `no_flow`, `motion`, `high_temp` or `mq135_trend`. Use `none` to clear all. |
 | `blackout` | `{"duration_seconds": 1..60}` | Suppress telemetry and commands for that zone only; sends `recovery_summary` on return |
 | `set_soil` | `{"soil_percent": 0..100}` | Simulation-only deterministic soil level reset (never bypasses lockouts/invalid fault) |
 | `reset` | `{}` or `{"clear_faults": bool}` | Clears timeout latch (default leaves active faults intact) |
@@ -92,3 +94,9 @@ Manual bounded retention CLI (defaults to `--dry-run`; never deletes without `--
 docker compose exec api python -m retention --dry-run
 docker compose exec api python -m retention --execute --max-age-days 30 --batch-size 1000 --max-batches 10
 ```
+
+### Simulation details for 1.1
+
+Sensor overrides persist until disabled or explicitly cleared. PIR produces a motion event on the rising edge. Temperature uses a 38°C simulated reading. The raw air sensor uses 650 after baseline warm-up and follows the configured trend persistence rules. Removing overrides returns to normal readings, so a genuine simulated warning may stay active. Update both the API and the simulator together. MQTT topics and schema version remain v1.
+
+`POST /api/demo/restore` returns 409 if no unrestored snapshot is available or a restore is already running. Restore verifies fresh telemetry, thresholds, mode, faults and rain. Temporary manual watering is never restarted. It returns to auto unless the saved mode was off.

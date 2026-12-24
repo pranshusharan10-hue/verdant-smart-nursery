@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from analytics import compare_irrigation
 from config import Settings
+from ws import WsHub
 from demo import DemoRunner
 from ingest import TelemetryIngestor
 from main import create_app
@@ -48,6 +49,10 @@ TOPIC = "nursery/v1/sim-tomato/telemetry"
 
 
 class TestValidation(unittest.TestCase):
+    def test_thresholds_must_remain_distinct_after_rounding(self):
+        with self.assertRaises(ValidationError):
+            validate_command_request(encode({"action": "set_thresholds", "params": {"low": 35.001, "high": 35.002}}))
+
     def test_valid_payload(self):
         event = validate_telemetry(TOPIC, encode(sample_payload()))
         self.assertEqual(event.device_id, "sim-tomato")
@@ -411,6 +416,20 @@ class TestIngestor(unittest.TestCase):
         )
         self.assertEqual(ack_res, "queued")
         self.assertEqual(ingestor.health_snapshot()["counters"]["acks_received"], 1)
+
+    def test_idle_restore_cannot_reset_tomato(self):
+        runner = DemoRunner(MagicMock(), MagicMock())
+        status, started = runner.restore()
+        self.assertFalse(started)
+        self.assertEqual(status["status"], "idle")
+
+    def test_slow_socket_keeps_close_signal(self):
+        hub = WsHub(client_queue_size=1)
+        client = hub.register(MagicMock())
+        for i in range(4):
+            hub._enqueue(client, {"id": i})
+        self.assertIsNone(client.queue.get_nowait())
+        self.assertTrue(client.queue.empty())
 
     def test_demo_runner_prevents_overlap(self):
         fake_db = MagicMock()

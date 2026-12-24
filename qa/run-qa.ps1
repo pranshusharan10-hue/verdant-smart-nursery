@@ -29,8 +29,18 @@ function Assert-PortFree([int]$Port) {
 }
 
 try {
-  if ($Project -eq "smart-nursery") {
-    throw "Refusing to run destructive QA against the user's 'smart-nursery' Compose project."
+  # Only this run's disposable resources may be removed by the finally block.
+  if ($Project -cnotmatch '^verdant-qa(-[a-z0-9][a-z0-9-]*)?$') {
+    throw "Choose verdant-qa or verdant-qa-<suffix> for an isolated run."
+  }
+  $volumes = @(docker volume ls --format '{{.Name}}')
+  if ($LASTEXITCODE -ne 0) { throw "Could not inspect Docker volumes" }
+  $containers = @(docker ps -aq --filter "label=com.docker.compose.project=$Project")
+  if ($LASTEXITCODE -ne 0) { throw "Could not inspect Docker containers" }
+  $networks = @(docker network ls --format '{{.Name}}')
+  if ($LASTEXITCODE -ne 0) { throw "Could not inspect Docker networks" }
+  if ($volumes -contains "${Project}_nursery_data" -or $containers.Count -gt 0 -or $networks -contains "${Project}_default") {
+    throw "Existing $Project resources detected. Choose a fresh -Project name. No resources removed."
   }
 
   $qaEnv = @{}
@@ -80,11 +90,11 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "QA TypeScript typecheck failed" }
 
   Write-Host "[QA] Starting isolated Compose stack ($Project) on API :$ApiPort / Web :$WebPort..."
+  $StackStarted = $true
   $upArgs = @("compose", "-p", $Project, "--env-file", $EnvFile, "-f", $ComposeFile, "up", "-d", "--wait")
   if (-not $SkipBuild) { $upArgs += "--build" }
   & docker @upArgs
   if ($LASTEXITCODE -ne 0) { throw "Failed to start isolated QA Compose stack" }
-  $StackStarted = $true
 
   Write-Host "[QA] Verifying DB migrations and retention on disposable databases..."
   docker compose -p $Project --env-file $EnvFile -f $ComposeFile exec -T api python verify_db.py
@@ -122,7 +132,11 @@ catch {
 finally {
   if ($StackStarted -and -not $KeepStack) {
     Write-Host "[QA] Tearing down isolated QA stack ($Project) and throwaway volume..."
-    docker compose -p $Project --env-file $EnvFile -f $ComposeFile down -v --remove-orphans
+    docker compose -p $Project --env-file $EnvFile -f $ComposeFile down -v
+    if ($LASTEXITCODE -ne 0) {
+      Write-Warning "Isolated teardown failed for $Project. Check Docker before retrying."
+      $ExitCode = 1
+    }
   }
   Stop-Transcript | Out-Null
 }

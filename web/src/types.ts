@@ -7,7 +7,7 @@ export type NavPage =
   | "lab";
 
 export type ZoneMode = "auto" | "off" | "manual";
-export type FaultKind = "invalid_soil" | "stuck_soil" | "no_flow";
+export type FaultKind = "invalid_soil" | "stuck_soil" | "no_flow" | "motion" | "high_temp" | "mq135_trend";
 export type AlertSeverity = "info" | "warning" | "critical";
 export type AlertState = "active" | "cleared" | "event";
 export type CommandStatus =
@@ -142,6 +142,8 @@ export interface HistoryResponse {
 }
 
 export interface AlertsResponse {
+  has_more: boolean;
+  next_before_id: number | null;
   source: string;
   zone: string | null;
   active_only: boolean;

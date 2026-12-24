@@ -59,8 +59,13 @@ export function getZoneHistory(
   zone: string,
   limit = 90,
   signal?: AbortSignal,
+  range?: { since: string; until: string },
 ): Promise<HistoryResponse> {
   const params = new URLSearchParams({ limit: String(limit) });
+  if (range) {
+    params.set("since", range.since);
+    params.set("until", range.until);
+  }
   return fetchJson<HistoryResponse>(
     `/api/zones/${encodeURIComponent(zone)}/history?${params.toString()}`,
     { signal },
@@ -68,11 +73,14 @@ export function getZoneHistory(
 }
 
 export function getAlerts(
-  opts: { zone?: string; activeOnly?: boolean; limit?: number } = {},
+  opts: { zone?: string; activeOnly?: boolean; limit?: number; beforeId?: number; alertType?: string; search?: string } = {},
   signal?: AbortSignal,
 ): Promise<AlertsResponse> {
   const params = new URLSearchParams();
   if (opts.zone) params.set("zone", opts.zone);
+  if (opts.beforeId) params.set("before_id", String(opts.beforeId));
+  if (opts.alertType) params.set("alert_type", opts.alertType);
+  if (opts.search) params.set("q", opts.search);
   if (opts.activeOnly) params.set("active_only", "true");
   params.set("limit", String(opts.limit ?? 120));
   return fetchJson<AlertsResponse>(`/api/alerts?${params.toString()}`, { signal });

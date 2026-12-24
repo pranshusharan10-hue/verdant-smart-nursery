@@ -1,6 +1,16 @@
-# Verdant QA Suite (Section A)
+# Verdant automated checks
 
 One-command PowerShell runner using an **isolated** Docker Compose project (`verdant-qa`) with separate broker, network, throwaway volume (`verdant-qa_nursery_data`), and loopback ports (`28000` API, `25173` Web). Your running `smart-nursery` stack, `.env`, and `nursery_data` volume are never touched.
+
+## First run from the repository root
+
+```powershell
+.\qa\verify-release.ps1
+```
+
+This installs the locked frontend and test packages and all three browser engines. It uses a fresh project name and the QA ports above. Chromium runs every case. Firefox and WebKit run the critical subset. The automated accessibility scan runs only in Chromium. Run one suite at a time on these ports. The alert pagination test seeds rows only in the disposable QA database.
+
+The runner refuses to reuse an existing volume, network or container. If a previous run used `-KeepStack`, preserve it and choose a new project name once the QA ports are free. Custom names must begin with `verdant-qa-`.
 
 ## Commands
 - Full suite (unit tests + frontend build + isolated Compose + all Playwright specs):
