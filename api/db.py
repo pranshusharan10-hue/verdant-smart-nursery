@@ -624,65 +624,34 @@ class Database:
         zone: str | None = None,
         active_only: bool = False,
         limit: int = 100,
+        before_id: int | None = None,
+        alert_type: str | None = None,
+        search: str | None = None,
     ) -> list[dict[str, object]]:
+        # Resolve current state before applying the cursor or text search. Otherwise
+        # a newer clear outside the selected page could resurrect an old warning.
+        columns = "id, zone, device_id, alert_type, severity, state, message, details, recorded_at, created_at"
+        source = "alert_events"
+        filters = []
+        args: list[object] = []
+        if active_only:
+            source = """(SELECT DISTINCT ON (zone, alert_type) *
+                         FROM alert_events WHERE state IN ('active', 'cleared')
+                         ORDER BY zone, alert_type, id DESC) AS current_states"""
+            filters.append("state = 'active'")
+        for predicate, value in (("zone = %s", zone), ("alert_type = %s", alert_type),
+                                 ("id < %s", before_id)):
+            if value is not None:
+                filters.append(predicate)
+                args.append(value)
+        if search and search.strip():
+            filters.append("strpos(lower(message), lower(%s)) > 0")
+            args.append(search.strip())
+        where = " WHERE " + " AND ".join(filters) if filters else ""
         with self._pool.connection(timeout=3.0) as conn:
             with conn.cursor() as cur:
-                if active_only:
-                    if zone is not None:
-                        cur.execute(
-                            """
-                            SELECT id, zone, device_id, alert_type, severity, state, message, details, recorded_at, created_at
-                            FROM (
-                                SELECT DISTINCT ON (zone, alert_type)
-                                    id, zone, device_id, alert_type, severity, state, message, details, recorded_at, created_at
-                                FROM alert_events
-                                WHERE state IN ('active', 'cleared') AND zone = %s
-                                ORDER BY zone, alert_type, id DESC
-                            ) latest
-                            WHERE state = 'active'
-                            ORDER BY recorded_at DESC, id DESC
-                            LIMIT %s
-                            """,
-                            (zone, limit),
-                        )
-                    else:
-                        cur.execute(
-                            """
-                            SELECT id, zone, device_id, alert_type, severity, state, message, details, recorded_at, created_at
-                            FROM (
-                                SELECT DISTINCT ON (zone, alert_type)
-                                    id, zone, device_id, alert_type, severity, state, message, details, recorded_at, created_at
-                                FROM alert_events
-                                WHERE state IN ('active', 'cleared')
-                                ORDER BY zone, alert_type, id DESC
-                            ) latest
-                            WHERE state = 'active'
-                            ORDER BY recorded_at DESC, id DESC
-                            LIMIT %s
-                            """,
-                            (limit,),
-                        )
-                elif zone is not None:
-                    cur.execute(
-                        """
-                        SELECT id, zone, device_id, alert_type, severity, state, message, details, recorded_at, created_at
-                        FROM alert_events
-                        WHERE zone = %s
-                        ORDER BY recorded_at DESC, id DESC
-                        LIMIT %s
-                        """,
-                        (zone, limit),
-                    )
-                else:
-                    cur.execute(
-                        """
-                        SELECT id, zone, device_id, alert_type, severity, state, message, details, recorded_at, created_at
-                        FROM alert_events
-                        ORDER BY recorded_at DESC, id DESC
-                        LIMIT %s
-                        """,
-                        (limit,),
-                    )
+                cur.execute(f"SELECT {columns} FROM {source}{where} ORDER BY id DESC LIMIT %s",
+                            (*args, limit))
                 rows = cur.fetchall()
         return [_format_alert_row(row) for row in rows]
 

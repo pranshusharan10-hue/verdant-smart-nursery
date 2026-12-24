@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
+import { getZoneHistory } from "../api";
 import { zoneLabel } from "../format";
 import type { HistoryResponse, TelemetryReading, ZoneSnapshot } from "../types";
 import { AirAndLightCharts, TempHumidityChart } from "../components/EnvCharts";
@@ -23,7 +24,14 @@ export function AnalyticsPage({
   loadZoneHistory: (zone: string, limit: number, signal?: AbortSignal) => Promise<HistoryResponse>;
 }) {
   const [limit, setLimit] = useState<number>(120);
-  const [series, setSeries] = useState<TelemetryReading[]>(liveReadings);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [range, setRange] = useState<{ since: string; until: string }>();
+  const [dateError, setDateError] = useState("");
+  const [archive, setSeries] = useState<TelemetryReading[]>([]);
+  const useLive = !range && limit <= 120;
+  const series = (useLive ? liveReadings : archive)
+    .filter((row) => row.zone === selectedZone.zone).slice(-limit);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -46,7 +54,9 @@ export function AnalyticsPage({
       setLoading(true);
       setErr(null);
       try {
-        const res = await loadZoneHistory(zone, winLimit, controller.signal);
+        const res = range
+          ? await getZoneHistory(zone, winLimit, controller.signal, range)
+          : await loadZoneHistory(zone, winLimit, controller.signal);
         if (controller.signal.aborted || reqId !== reqIdRef.current) return;
         const ascending = [...res.items].sort((a, b) => a.id - b.id);
         setSeries(ascending);
@@ -61,14 +71,13 @@ export function AnalyticsPage({
         }
       }
     },
-    [cancelInFlight, loadZoneHistory],
+    [cancelInFlight, loadZoneHistory, range],
   );
 
   useEffect(() => {
-    if (limit <= 120) {
+    if (useLive) {
       reqIdRef.current += 1;
       cancelInFlight();
-      setSeries(liveReadings);
       setHasMore(false);
       setLoading(false);
       setErr(null);
@@ -81,13 +90,7 @@ export function AnalyticsPage({
       reqIdRef.current += 1;
       cancelInFlight();
     };
-  }, [selectedZone.zone, limit, fetchWindow, cancelInFlight]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (limit <= 120) {
-      setSeries(liveReadings);
-    }
-  }, [liveReadings, limit]);
+  }, [selectedZone.zone, limit, useLive, fetchWindow, cancelInFlight]);
 
   useEffect(() => {
     return () => {
@@ -122,6 +125,7 @@ export function AnalyticsPage({
               <button
                 key={opt}
                 type="button"
+                aria-pressed={limit === opt}
                 onClick={() => setLimit(opt)}
                 className={[
                   "rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors",
@@ -145,6 +149,37 @@ export function AnalyticsPage({
           </button>
         </div>
       </div>
+
+      <form className="flex flex-wrap items-end gap-3 rounded-xl border border-[#E4DFD4] bg-white p-4 text-xs"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const start = new Date(from), end = new Date(to);
+          if (!(start < end)) {
+            setDateError("Choose a start time earlier than the end time.");
+            return;
+          }
+          setDateError("");
+          setRange({ since: start.toISOString(), until: end.toISOString() });
+        }}>
+        <label className="grid min-w-0 gap-1">From (local time)
+          <input type="datetime-local" required value={from} onChange={e => setFrom(e.target.value)}
+            className="min-w-0 rounded-lg border border-[#D1C9BA] p-2" />
+        </label>
+        <label className="grid min-w-0 gap-1">To (local time)
+          <input type="datetime-local" required value={to} onChange={e => setTo(e.target.value)}
+            className="min-w-0 rounded-lg border border-[#D1C9BA] p-2" />
+        </label>
+        <button type="submit" className="rounded-lg bg-[#1C462F] px-3 py-2 text-white">Apply range</button>
+        <button type="button" className="rounded-lg border border-[#D1C9BA] px-3 py-2"
+          onClick={() => { setRange(undefined); setFrom(""); setTo(""); setDateError(""); setLimit(120); }}>
+          Back to live
+        </button>
+        <p className="w-full text-[#4E564F]">{range
+          ? `Historical snapshot · ${new Date(range.since).toLocaleString()} – ${new Date(range.until).toLocaleString()} · latest ${limit} readings in range`
+          : useLive ? "Live window" : "Snapshot of latest readings · reload to update"}</p>
+        {dateError && <p role="alert" className="text-red-800">{dateError}</p>}
+        {range && !err && !loading && !series.length && <p>No readings in this range.</p>}
+      </form>
 
       {err && (
         <div role="alert" className="rounded-lg border border-[#F5B7B7] bg-[#FEE2E2] px-4 py-2.5 text-xs text-[#991B1B]">

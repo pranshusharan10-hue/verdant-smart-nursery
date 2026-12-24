@@ -221,11 +221,44 @@ All previous Section A, Repair, Phase 4, Phase 5, and Phase 5B records above are
 - **Broker stop/restart**: `rows 2255 → 2259`, `duplicate_keys=0`, `broker_recovery_ms=8438`, `total_outage_ms=10090`.
 - **Control coverage**: **`46/46`** UI controls covered across desktop (`1440×900`), tablet (`768×1024`), and mobile (`390×844`). Zero flaky failures observed.
 
-### Untested / Remaining Issues
+### Historical limitations at the Phase 6 handoff
 - **GitHub-hosted CI**: `.github/workflows/ci.yml` validated locally via YAML parse only; **NOT RUN** on GitHub Actions yet.
 - **Full non-`@quick` specs on Firefox/WebKit**: Only `@quick` critical flows (`12/12` each) ran on Firefox/WebKit; `07-phase4-recovery` and synthetic specs ran on Chromium only.
 - **Live `smart-nursery` stack**: Still runs the pre-Phase-6 image until owner runs `docker compose up --build -d --wait`.
 - **Production limitations**: Pooled single-host load (`10` MQTT conns), single-worker Uvicorn read cap (`~40–75 RPS`), unpartitioned `telemetry` table, anonymous local broker, no physical ESP32 validation.
 
-### Release Recommendation
-**GO for local demo / portfolio release** (no blocking defects; clean isolated teardown; all automated suites green). Before any public or hardware deployment, add Mosquitto TLS/ACLs, PostgreSQL partitioning, and multi-worker/externalized pub/sub.
+### Historical Phase 6 recommendation
+**Local demo / portfolio release.** The original post-fix run covered the quick suite. The full rerun is recorded below. Before any public or hardware deployment, add Mosquitto TLS/ACLs, PostgreSQL partitioning, and multi-worker/externalized pub/sub.
+
+## Verdant 1.1.0 · 24 December 2026
+
+The owner confirmed the prior PR #7 merge and two successful CI checks. This section supersedes the older backlog and test totals for the updated source. The new workflow has yet to run on GitHub.
+
+### Verified on the updated code
+
+| Check | Result | Scope |
+| --- | --- | --- |
+| Python | 15 simulator and 25 API tests passed | Includes threshold precision, sensor logic, idle restore and WebSocket close handling |
+| PostgreSQL | 4/4 passed | Fresh schema, pre-Phase-5 upgrade, minimal v1 upgrade, bounded retention |
+| Frontend | Passed | TypeScript, Vite production build, QA type-check |
+| Chromium 147 | 32/32 passed in 294.4 s | All eight existing specs and the new release spec |
+| Firefox 148 | 14 passed, 1 skipped in 109.1 s | Critical subset |
+| WebKit | 14 passed, 1 skipped in 167.7 s | Critical subset |
+| axe-core | Zero findings in the configured scans | Six pages in Chromium. This is the intentional skip on each other engine. |
+| PowerShell | Syntax and mocked runner checks passed | Cross-browser command routing, teardown selection and existing volume refusal |
+| CI | YAML and shell syntax checked | Ubuntu 24.04 remains pinned. Manual dispatch selects the extended suite. |
+
+The 60 browser passes count repeated scenarios across engines. The final runs had zero unexpected results and no retries. The test services used fresh local PostgreSQL 16.2 databases, Mosquitto 2.0.21, Python 3.12, Node 24 and the Vite preview server on Linux. The runner used a temporary adapter for the Compose-only calls to psql, MQTT publish and broker restart. Test assertions were unchanged. Chromium used a separate headless binary because the installed launcher lacked its executable. The release package retains the normal Compose test harness.
+
+### Reproduction and fixes
+
+- **Analytics** previously reused up to 120 readings for a 60-point selection. The test supplies a deterministic full window, checks 60, rejects reversed dates and requests an empty historical range from the real API. Returning to live restores 120.
+- **Alerts** now resolves active state before searching and paging. The test seeds 27 motion events and an open/clear pair in the isolated database, checks two pages of 25 and 2, and verifies that a newer clear prevents a stale match.
+- **Commands** reject thresholds that collapse after rounding. A first test run caught the old half-point browser input step suppressing precision errors. The final run checks blanks and excess precision, a five-second expiry, duplicate submission and conflicts across actions and zones.
+- **Sensor simulation** exercises held motion, heat and high MQ-135 input through the broker and telemetry pipeline. Clearing the overrides restores normal sampling.
+- **Reconnect** opens a replacement socket and verifies live frames and one remaining client. Slow-client queues retain their close signal.
+- **Guided demo** serializes start and restore requests, rejects idle restores and verifies faults and mode as part of recovery. Both final runs reported a 16 s local shutoff, 10 suppressed ticks and recovery in 21.59 s and 21.73 s. The broker restart test recovered in 1.007 s after restart, with 492 to 496 rows and zero duplicate telemetry keys.
+
+### Remaining verification
+
+Run `.\qa\verify-release.ps1` for Windows Docker Desktop and create a PR to verify hosted CI. No stress benchmark, physical hardware test or public deployment was performed for this update. The original pooled simulation results remain in BENCHMARK.md.

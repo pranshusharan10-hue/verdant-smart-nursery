@@ -11,6 +11,7 @@ from psycopg.types.json import Jsonb
 
 from db import Database
 from ingest import TelemetryIngestor
+from validation import VALID_FAULTS
 from ws import WsHub
 
 logger = logging.getLogger("nursery.demo")
@@ -59,6 +60,7 @@ class DemoRunner:
         self._ingestor = ingestor
         self._ws_hub = ws_hub
         self._lock = threading.Lock()
+        self._transition_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._cancel_event = threading.Event()
         self._state: dict[str, object] = self._idle_state()
@@ -225,6 +227,11 @@ class DemoRunner:
         return {str(z["zone"]): z for z in self._db.fetch_zones()}
 
     def start(self) -> tuple[dict[str, object], bool]:
+        # Serialize snapshot capture, persistence and thread launch across requests.
+        with self._transition_lock:
+            return self._start()
+
+    def _start(self) -> tuple[dict[str, object], bool]:
         if not self._ingestor.health_snapshot()["mqtt_connected"]:
             raise ConnectionError("mqtt broker unavailable")
         with self._lock:
@@ -277,10 +284,15 @@ class DemoRunner:
         return snap, True
 
     def restore(self) -> tuple[dict[str, object], bool]:
+        with self._transition_lock:
+            return self._restore()
+
+    def _restore(self) -> tuple[dict[str, object], bool]:
         if not self._ingestor.health_snapshot()["mqtt_connected"]:
             raise ConnectionError("mqtt broker unavailable")
         with self._lock:
-            if self._state["status"] == "restoring":
+            if (self._state["status"] == "restoring" or not self._state.get("restore_available")
+                    or not self._state.get("saved_snapshot")):
                 return deepcopy(self._state), False
             saved = deepcopy(self._state.get("saved_snapshot"))
             run_id = self._state.get("run_id") or str(uuid4())
@@ -592,7 +604,7 @@ class DemoRunner:
             high = float(target.get("high_threshold", DEMO_HIGH))
             rain = bool(target.get("rain", False))
             mode = str(target.get("mode", "auto"))
-            faults = [f for f in (target.get("faults") or []) if f in ("invalid_soil", "stuck_soil", "no_flow")]
+            faults = [f for f in (target.get("faults") or []) if f in VALID_FAULTS]
             soil = target.get("soil_percent")
 
             self._send_cmd("set_thresholds", {"low": low, "high": high})
@@ -616,6 +628,8 @@ class DemoRunner:
                         and float(lat.get("low_threshold", -1)) == low
                         and float(lat.get("high_threshold", -1)) == high
                         and bool(lat.get("rain", False)) == rain
+                        and set(lat.get("faults") or []) == set(faults)
+                        and lat.get("mode") == ("off" if mode == "off" else "auto")
                     ):
                         verified = True
                         break

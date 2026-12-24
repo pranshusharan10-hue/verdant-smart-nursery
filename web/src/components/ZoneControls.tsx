@@ -12,18 +12,25 @@ interface ZoneControlsProps {
     keySuffix?: string,
   ) => Promise<CommandRecord | null>;
   compact?: boolean;
+  allowCommandId?: boolean;
 }
 
 export function ZoneControls({
   zone,
   inFlightActions,
-  onSendCommand,
+  onSendCommand: dispatch,
   compact = false,
+  allowCommandId = false,
 }: ZoneControlsProps) {
   const latest = zone.latest;
   const locked = Boolean(latest.locked || latest.reason === "timeout_lock");
   const mode = latest.mode ?? "auto";
 
+  const [expiry, setExpiry] = useState("");
+  const [commandId, setCommandId] = useState("");
+  const onSendCommand: ZoneControlsProps["onSendCommand"] = (id, body, key) =>
+    dispatch(id, { ...body, ...(expiry && { ttl_seconds: Number(expiry) }),
+      ...(allowCommandId && commandId.trim() && { command_id: commandId.trim() }) }, key);
   const [duration, setDuration] = useState("8");
   const [lowInput, setLowInput] = useState(
     latest.low_threshold !== undefined ? String(latest.low_threshold) : "",
@@ -39,6 +46,9 @@ export function ZoneControls({
   useEffect(() => {
     setLowInput(latest.low_threshold !== undefined ? String(latest.low_threshold) : "");
     setHighInput(latest.high_threshold !== undefined ? String(latest.high_threshold) : "");
+    setClearFaultsOnReset(false);
+    setExpiry("");
+    setCommandId("");
     setThresholdError(null);
     setDurationError(null);
   }, [zone.zone]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -62,12 +72,17 @@ export function ZoneControls({
     e.preventDefault();
     const low = Number(lowInput);
     const high = Number(highInput);
-    if (!Number.isFinite(low) || !Number.isFinite(high)) {
+    if (!lowInput.trim() || !highInput.trim() || !Number.isFinite(low) || !Number.isFinite(high)) {
       setThresholdError("Enter valid numbers for both thresholds.");
       return;
     }
     if (low < 0 || high > 100 || low >= high) {
       setThresholdError("Thresholds must satisfy 0 ≤ low < high ≤ 100.");
+      return;
+    }
+    if ([low, high].some(value => Math.abs(value * 100 - Math.round(value * 100)) > 1e-8)
+        || Math.round(low * 100) >= Math.round(high * 100)) {
+      setThresholdError("Use at most two decimal places for each threshold.");
       return;
     }
     setThresholdError(null);
@@ -79,6 +94,26 @@ export function ZoneControls({
 
   return (
     <div className="space-y-4">
+      <label className="flex items-center justify-between gap-2 text-xs">
+        Command expiry
+        <select value={expiry} onChange={e => setExpiry(e.target.value)}
+          className="rounded-lg border border-[#D1C9BA] bg-white px-2 py-1.5">
+          <option value="">Server default</option>
+          {[1, 5, 10, 30, 60].map(s => <option value={s} key={s}>{s} seconds</option>)}
+        </select>
+      </label>
+      {allowCommandId && <details className="text-xs">
+        <summary className="cursor-pointer font-medium">Test duplicate commands</summary>
+        <label className="mt-2 grid gap-1">Optional command ID
+          <input value={commandId} onChange={e => setCommandId(e.target.value)}
+            className="min-w-0 rounded-lg border border-[#D1C9BA] p-2" placeholder="UUID or blank for automatic" />
+        </label>
+        <button type="button" className="my-2 underline" onClick={() => setCommandId(crypto.randomUUID())}>
+          Generate ID
+        </button>
+        <p>Repeat the same action with this ID to test deduplication. Clear the field for normal use.</p>
+      </details>}
+      <p className="text-xs text-[#4E564F]">Time to accept commands in this panel. Watering duration is separate.</p>
       <div>
         <div className="mb-2 flex items-center justify-between text-xs">
           <span className="font-medium text-[#143322]">Mode ({zoneLabel(zone.zone)})</span>
@@ -149,7 +184,7 @@ export function ZoneControls({
         </p>
       </div>
 
-      <form onSubmit={handleSaveThresholds} className="border-t border-[#F0EDE5] pt-3.5 space-y-2.5">
+      <form noValidate onSubmit={handleSaveThresholds} className="border-t border-[#F0EDE5] pt-3.5 space-y-2.5">
         <div className="flex items-center justify-between text-xs">
           <span className="font-medium text-[#143322]">Moisture thresholds (%)</span>
           <span className="text-[#6C7066] tabular-nums">
@@ -166,7 +201,7 @@ export function ZoneControls({
               type="number"
               min={0}
               max={100}
-              step="0.5"
+              step="0.01"
               value={lowInput}
               onChange={(e) => setLowInput(e.target.value)}
               className="w-full rounded-lg border border-[#D1C9BA] bg-white px-2.5 py-1.5 text-sm text-[#17281E] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1C462F]/40"
@@ -181,7 +216,7 @@ export function ZoneControls({
               type="number"
               min={0}
               max={100}
-              step="0.5"
+              step="0.01"
               value={highInput}
               onChange={(e) => setHighInput(e.target.value)}
               className="w-full rounded-lg border border-[#D1C9BA] bg-white px-2.5 py-1.5 text-sm text-[#17281E] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1C462F]/40"

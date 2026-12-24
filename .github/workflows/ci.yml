@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,10 +20,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -42,7 +43,7 @@ jobs:
         run: python -m unittest -v
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: npm
@@ -65,7 +66,7 @@ jobs:
   compose-e2e-quick:
     name: Isolated Compose & Chromium Quick Suite
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     needs: unit-and-build
     env:
       QA_PROJECT: verdant-ci
@@ -75,10 +76,10 @@ jobs:
       QA_BASE_URL: http://127.0.0.1:25173
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: npm
@@ -104,11 +105,21 @@ jobs:
         working-directory: qa
         run: |
           npm ci
-          npx playwright install --with-deps chromium
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            npx playwright install --with-deps chromium firefox webkit
+          else
+            npx playwright install --with-deps chromium
+          fi
 
       - name: Run Playwright Chromium quick regression suite
+        if: github.event_name != 'workflow_dispatch'
         working-directory: qa
         run: npm run test:quick
+
+      - name: Run full Chromium and critical Firefox and WebKit suites
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: qa
+        run: npm run test:all-browsers
 
       - name: Capture Compose logs on failure
         if: failure()
@@ -118,7 +129,7 @@ jobs:
 
       - name: Upload failure artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: verdant-qa-failure-artifacts
           path: qa/artifacts/

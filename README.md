@@ -163,6 +163,15 @@ Full methodology, baseline/optimized comparisons, reconciliation, and proxy rech
 
 ---
 
+## What changed in 1.1
+
+- **Analytics** shows the selected number of readings. The 60 and 120 point views follow live telemetry. Larger windows are snapshots. Choose a local start and end time to query recorded UTC history, then use **Back to live** to restore the 120 point window. The irrigation comparison uses its own simulation settings.
+- **Alerts** searches persisted message text and pages through 25 events at a time. The active filter resolves the latest transition per zone and type before filtering. Select the connection badge in the header to reconnect.
+- **Simulation Lab** can hold PIR motion high, simulate a 38°C reading, or push the raw air sensor to 650. Clear the inputs to resume normal sampling. The same alert rules apply during these experiments.
+- **Zone controls** include command expiry. In the Lab, open **Test duplicate commands** and generate a UUID. Repeating the same action with that ID checks idempotency. Clear the ID for normal use. The controller still enforces local watering limits.
+
+See [STATUS.md](STATUS.md) for current verification. The screenshots above show the original 1.0 layout.
+
 ## Quickstart (Windows PowerShell & Docker)
 
 ### Prerequisites
@@ -172,7 +181,7 @@ Full methodology, baseline/optimized comparisons, reconciliation, and proxy rech
 ### One-Command Startup
 ```powershell
 # Optional: copy safe defaults to .env (adjust ports if 8000/5173 are busy)
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 docker compose up --build -d --wait
 ```
@@ -195,8 +204,14 @@ docker compose exec api python -m retention --execute --max-age-days 30 --batch-
 
 ### Shutdown (Preserving Data)
 ```powershell
-docker compose down          # stops containers; preserves nursery_data volume
-docker compose exec db pg_dump -U nursery -d nursery -Fc > backup.dump
+# Optional backup while the database is running. Use docker cp for a binary-safe copy.
+$backup = "nursery-$(Get-Date -Format yyyyMMdd-HHmmss).dump"
+docker compose exec -T db pg_dump -U nursery -d nursery -Fc -f "/tmp/$backup"
+if ($LASTEXITCODE -ne 0) { throw "Backup failed" }
+docker compose cp "db:/tmp/$backup" ".\$backup"
+if ($LASTEXITCODE -ne 0) { throw "Could not copy backup" }
+# Stop containers and keep the data volume.
+docker compose down
 ```
 Avoid `docker compose down -v` unless you intentionally want to wipe the local database volume.
 
@@ -207,6 +222,10 @@ Avoid `docker compose down -v` unless you intentionally want to wipe the local d
 All local runners execute against an **isolated** Compose project (`verdant-qa` on `:28000`/`:25173` or `verdant-bench` on `:38000`/`:35173`) with throwaway volumes, leaving any running `smart-nursery` stack untouched.
 
 ```powershell
+# Fresh checkout on Windows with Docker Desktop and Node 22+.
+# Install locked packages and Playwright browsers, then run the isolated release suite.
+.\qa\verify-release.ps1
+
 # Full isolated local suite (unit tests + web build + migrations + retention + Playwright Chromium)
 .\qa\run-qa.ps1
 
@@ -221,7 +240,9 @@ All local runners execute against an **isolated** Compose project (`verdant-qa` 
 ```
 
 ### Verification Summary (Phase 6)
-Full scenario matrices and preserved prior findings live in [QA-REPORT.md](QA-REPORT.md):
+### Earlier results from the 1.0 release
+
+Current results are in [STATUS.md](STATUS.md). The original test records are in [QA-REPORT.md](QA-REPORT.md).
 
 - **Simulator unit tests (`simulator/test_model.py`):** `14/14 PASS`
 - **API & retention unit tests (`api/test_api.py`):** `22/22 PASS` (`17` existing + `5` retention)
@@ -233,7 +254,7 @@ Full scenario matrices and preserved prior findings live in [QA-REPORT.md](QA-RE
   - Firefox (`148.0.2`): **`12/12 PASS`** (`1` skipped — `axe-core` runs in Chromium only)
   - WebKit (`26.4`): **`12/12 PASS`** (`1` skipped — `axe-core` runs in Chromium only)
 - **Control coverage:** `46/46` UI controls covered (mobile `390×844`, tablet `768×1024`, desktop `1440×900`)
-- **GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)):** Configured and YAML-validated locally (Python tests, frontend `npm ci` + build, QA type-check, isolated Compose migration/retention checks, Chromium `@quick` suite, failure artifacts, guaranteed teardown). _Pending execution on GitHub-hosted runners._
+- **GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)):** Configured and YAML-validated locally (Python tests, frontend `npm ci` + build, QA type-check, isolated Compose migration/retention checks, Chromium `@quick` suite, failure artifacts, guaranteed teardown). The two checks passed for PR #7. The 1.1 workflow needs a new hosted run. A manual dispatch adds full Chromium and critical Firefox and WebKit coverage.
 
 ---
 

@@ -11,6 +11,7 @@ class _Client:
     websocket: WebSocket
     queue: asyncio.Queue[dict[str, object] | None]
     zone: str | None
+    closing: bool = False
 
 
 class WsHub:
@@ -54,9 +55,12 @@ class WsHub:
 
     @staticmethod
     def _enqueue(client: _Client, message: dict[str, object]) -> None:
+        if client.closing:
+            return
         try:
             client.queue.put_nowait(message)
         except asyncio.QueueFull:
+            client.closing = True
             # Slow consumer sentinel: sender closes socket with 1013.
             while not client.queue.empty():
                 try:

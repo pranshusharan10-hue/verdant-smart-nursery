@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { getAlerts } from "../api";
+import { useEffect, useMemo, useState } from "react";
 import { ZONE_ORDER, formatAlertType, zoneLabel } from "../format";
-import type { AlertEvent, ZoneSnapshot } from "../types";
+import type { AlertsResponse, AlertEvent, ZoneSnapshot } from "../types";
 import { AlertList } from "../components/AlertList";
 
 export function AlertsPage({
@@ -34,19 +35,39 @@ export function AlertsPage({
     return out;
   }, [zones]);
 
-  const distinctTypes = useMemo(() => {
-    const s = new Set<string>(alerts.map((a) => a.alert_type));
-    return Array.from(s).sort();
-  }, [alerts]);
+  const distinctTypes = useMemo(() => Array.from(new Set([
+    "timeout_lock", "invalid_soil", "stuck_soil", "high_temp", "mq135_trend",
+    "stale", "motion", "recovery_summary", ...alerts.map(a => a.alert_type),
+  ])).sort(), [alerts]);
+  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState("");
+  const [cursors, setCursors] = useState<number[]>([]);
+  const [page, setPage] = useState<AlertsResponse | null>(null);
+  const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const beforeId = cursors.at(-1);
+  const revision = !beforeId || activeOnly ? alerts[0]?.id : undefined;
 
-  const filtered = useMemo(() => {
-    return alerts.filter((a) => {
-      if (zoneFilter !== "all" && a.zone !== zoneFilter) return false;
-      if (typeFilter !== "all" && a.alert_type !== typeFilter) return false;
-      if (activeOnly && a.state !== "active") return false;
-      return true;
+  useEffect(() => {
+    const controller = new AbortController();
+    setError(false);
+    void getAlerts({
+      zone: zoneFilter === "all" ? undefined : zoneFilter,
+      alertType: typeFilter === "all" ? undefined : typeFilter,
+      search, activeOnly, beforeId, limit: 25,
+    }, controller.signal).then(res => {
+      if (!controller.signal.aborted) setPage(res);
+    }).catch(() => {
+      if (!controller.signal.aborted) setError(true);
     });
-  }, [alerts, zoneFilter, typeFilter, activeOnly]);
+    return () => controller.abort();
+  }, [zoneFilter, typeFilter, activeOnly, search, beforeId, revision, retry]);
+
+  function resetPages() {
+    setCursors([]);
+    setPage(null);
+    setRetry(n => n + 1);
+  }
 
   return (
     <div className="space-y-5">
@@ -91,8 +112,7 @@ export function AlertsPage({
           <div>
             <h2 className="text-sm font-semibold text-[#143322]">Alert history</h2>
             <p className="text-xs text-[#6C7066]">
-              Showing {filtered.length} of {alerts.length} loaded events
-              {alerts.length >= 150 ? " (latest loaded window)" : ""}
+              {page ? `Showing ${page.count} events · Page ${cursors.length + 1}` : "Loading history…"}
             </p>
           </div>
 
@@ -101,7 +121,7 @@ export function AlertsPage({
             <select
               id="alert-zone-filter"
               value={zoneFilter}
-              onChange={(e) => setZoneFilter(e.target.value)}
+              onChange={(e) => { resetPages(); setZoneFilter(e.target.value); }}
               className="rounded-lg border border-[#D1C9BA] bg-white px-2.5 py-1.5 text-xs text-[#17281E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1C462F]/40"
             >
               <option value="all">All zones</option>
@@ -114,7 +134,7 @@ export function AlertsPage({
             <select
               id="alert-type-filter"
               value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value)}
+              onChange={(e) => { resetPages(); setTypeFilter(e.target.value); }}
               className="rounded-lg border border-[#D1C9BA] bg-white px-2.5 py-1.5 text-xs text-[#17281E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1C462F]/40"
             >
               <option value="all">All event types</option>
@@ -127,7 +147,7 @@ export function AlertsPage({
               <input
                 type="checkbox"
                 checked={activeOnly}
-                onChange={(e) => setActiveOnly(e.target.checked)}
+                onChange={(e) => { resetPages(); setActiveOnly(e.target.checked); }}
                 className="rounded border-[#D1C9BA] text-[#1C462F] focus:ring-[#1C462F]"
               />
               Active entries only
@@ -135,7 +155,29 @@ export function AlertsPage({
           </div>
         </div>
 
-        <AlertList alerts={filtered} emptyLabel="No alert events match the current filters." />
+        <form className="mb-4 flex flex-wrap items-center gap-2 text-xs"
+          onSubmit={e => { e.preventDefault(); resetPages(); setSearch(query.trim()); }}>
+          <input type="search" aria-label="Search alert messages" placeholder="Search alert messages"
+            className="min-w-0 flex-auto rounded-lg border border-[#D1C9BA] p-2"
+            maxLength={100} value={query} onChange={e => setQuery(e.target.value)} />
+          <button className="rounded-lg bg-[#1C462F] px-3 py-2 text-white">Search</button>
+          <button type="button" className="rounded-lg border border-[#D1C9BA] px-3 py-2"
+            onClick={() => { resetPages(); setQuery(""); setSearch(""); setZoneFilter("all");
+              setTypeFilter("all"); setActiveOnly(false); }}>Clear filters</button>
+        </form>
+        {search && <p className="break-words text-xs">Messages containing “{search}”</p>}
+        {error ? <p role="alert" className="text-sm text-red-800">Unable to load alert history.{" "}
+          <button className="underline" onClick={() => setRetry(n => n + 1)}>Retry history</button></p>
+          : page && <AlertList alerts={page.items} emptyLabel="No alert events match the current filters." />}
+        <div className="mt-4 flex justify-between text-xs">
+          <button disabled={!beforeId} className="rounded-lg border px-3 py-2 disabled:opacity-50"
+            onClick={() => { setPage(null); setCursors(prev => prev.slice(0, -1)); }}>Newer events</button>
+          <button disabled={!page?.next_before_id || error} className="rounded-lg border px-3 py-2 disabled:opacity-50"
+            onClick={() => {
+              const cursor = page?.next_before_id;
+              if (cursor) { setPage(null); setCursors(prev => [...prev, cursor]); }
+            }}>Older events</button>
+        </div>
       </section>
     </div>
   );

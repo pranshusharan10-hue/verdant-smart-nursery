@@ -9,6 +9,7 @@ interface TopBarProps {
   wsState: WsConnectionState;
   reconnectAttempt: number;
   lastSyncedAt: string | null;
+  onReconnect: () => void;
   onRefresh: () => void;
   loading: boolean;
 }
@@ -19,6 +20,7 @@ export function TopBar({
   wsState,
   reconnectAttempt,
   lastSyncedAt,
+  onReconnect,
   onRefresh,
   loading,
 }: TopBarProps) {
@@ -70,6 +72,8 @@ export function TopBar({
           SIMULATED
         </span>
 
+        <button type="button" onClick={onReconnect} aria-label="Reconnect live stream"
+          title="Reconnect live stream" className="rounded-full focus-visible:ring-2">
         <span
           role="status"
           aria-live="polite"
@@ -82,6 +86,7 @@ export function TopBar({
           )}
           <span className="tabular-nums">{connLabel}</span>
         </span>
+        </button>
 
         <span className="hidden md:inline text-[11px] text-[#6C7066] tabular-nums pl-1">
           {lastSyncedAt ? formatUtcTime(lastSyncedAt) : "Not synced"}

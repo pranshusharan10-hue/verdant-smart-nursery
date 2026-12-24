@@ -133,6 +133,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def alerts(
         zone: str | None = Query(default=None),
         active_only: bool = Query(default=False),
+        before_id: int | None = Query(default=None, ge=1, le=9223372036854775807),
+        alert_type: str | None = Query(default=None, min_length=1, max_length=64),
+        q: str | None = Query(default=None, max_length=100),
         limit: int = Query(default=100, ge=1, le=500),
     ) -> JSONResponse:
         zone_id: str | None = None
@@ -142,7 +145,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except ValidationError as exc:
                 return JSONResponse(status_code=422, content={"detail": str(exc)})
         try:
-            items = db.fetch_alerts(zone=zone_id, active_only=active_only, limit=limit)
+            items = db.fetch_alerts(zone=zone_id, active_only=active_only, limit=limit + 1,
+                                    before_id=before_id, alert_type=alert_type, search=q)
+            has_more = len(items) > limit
+            items = items[:limit]
         except (psycopg.Error, PoolTimeout):
             return JSONResponse(status_code=503, content={"detail": "database unavailable"})
         return JSONResponse(
@@ -151,6 +157,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "source": "simulated",
                 "zone": zone_id,
                 "active_only": active_only,
+                "has_more": has_more,
+                "next_before_id": items[-1]["id"] if has_more else None,
                 "count": len(items),
                 "items": items,
             },
@@ -197,6 +205,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return JSONResponse(status_code=503, content={"detail": "database unavailable"})
 
         if not created:
+            if (record["zone"] != zone_id or record["device_id"] != device_id
+                    or record["action"] != action or record["params"] != params):
+                return JSONResponse(status_code=409, content={
+                    "detail": "Command ID already used for a different target or action. Choose a new ID."
+                })
             return JSONResponse(status_code=200, content={**record, "duplicate": True})
 
         mqtt_payload = {
@@ -317,10 +330,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         client = ws_hub.register(websocket, zone=zone_filter)
         try:
             try:
+                # Capture the replay boundary first so a concurrent alert cannot be
+                # newer than the state snapshot yet excluded from live processing.
+                latest_t_id, latest_a_id = await asyncio.to_thread(db.fetch_latest_ids)
                 zones_data = await asyncio.to_thread(db.fetch_zones)
                 if zone_filter is not None:
                     zones_data = [z for z in zones_data if z["zone"] == zone_filter]
-                latest_t_id, latest_a_id = await asyncio.to_thread(db.fetch_latest_ids)
                 db_ok = True
             except (psycopg.Error, PoolTimeout):
                 zones_data = []

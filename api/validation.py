@@ -9,7 +9,7 @@ from uuid import UUID
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 MAX_BIGINT = 9_223_372_036_854_775_807
 VALID_MODES = frozenset({"auto", "off", "manual"})
-VALID_FAULTS = frozenset({"invalid_soil", "stuck_soil", "no_flow"})
+VALID_FAULTS = frozenset({"invalid_soil", "stuck_soil", "no_flow", "high_temp", "motion", "mq135_trend"})
 VALID_ACK_STATUSES = frozenset({"applied", "rejected", "expired"})
 MAX_MANUAL_SECONDS = 16
 MAX_BLACKOUT_SECONDS = 60
@@ -394,7 +394,7 @@ def validate_command_request(
             raise ValidationError("low and high are required")
         low = _require_finite_number(params_raw, "low")
         high = _require_finite_number(params_raw, "high")
-        if not (0.0 <= low < high <= 100.0):
+        if not (0.0 <= low < high <= 100.0) or round(low, 2) >= round(high, 2):
             raise ValidationError("thresholds must satisfy 0 <= low < high <= 100")
         return action, command_id, {"low": round(low, 2), "high": round(high, 2)}, ttl_seconds
 
